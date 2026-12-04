@@ -61,6 +61,7 @@ The backend of increments 1 to 3 is in one commit (`f55ca7c`) instead of one per
 | DEV-33 | T4 §3.3 | Probability as a whole percentage | Same, but 0 % and 100 % are kept for decided results (99.6 % shows as 99 %) | «100 %» means there is no way to pass | T4 §3.3 |
 | DEV-34 | T3 §9.2 T7 | `outcome_passed` from `academic_records.passed` | Null if there is no record (the student dropped the subject) | There is no result to copy | T3 §9.2 T7, T10; T4 §5.3 |
 | DEV-35 | T3 §9.2 T8, T9 | Reopen: update `level` and `last_assessment_id` | Also clears `assigned_to`, `resolved_at` and `resolution_note` (kept in `audit_logs`) and renews `opened_at` | T4 §5.3 says `assigned_to` is null while OPEN | T3 §9.2 |
+| DEV-36 | — (`generate-manual.js`) | — | New sections for the coordinator, «Riesgo», «Alerta temprana», model and coordinators. The PDF is rendered from the HTML on disk | With the synthetic cohort loaded the HTML takes 70 MB and the previous method never finished | None |
 
 ## 3. Open questions for the client/analyst (Q-xx)
 
@@ -192,6 +193,7 @@ Base path `/api/early-warning`. Errors: `{ error }`; 400 validation, 401, 403 ou
 | Backend integration (`npm run test:integration`, PostgreSQL 16, real HTTP) | 31 passed: 23 new, 8 existing |
 | Playwright `sata.e2e.spec.ts` | 2 passed: the flow grade → alert → intervention → close, and administrator screens with route guards |
 | Playwright `features.visual.spec.ts` (existing) | See below |
+| User manual (`generate-manual.js`) | 107 of 107 captures, PDF rendered. Run from a temporary copy with other ports, against the synthetic cohort |
 | Builds (backend and frontend) | Pass |
 
 Existing visual tests. Before any change, in this environment, 3 of 6 already failed against the committed images: «configure cost per credit» looks for a field in a hidden tab, and two differ by pixels. The other comparisons were made against screenshots taken from `505dc5e`:

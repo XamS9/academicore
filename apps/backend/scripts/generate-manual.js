@@ -11,6 +11,7 @@
 "use strict";
 
 const path = require("path");
+const { pathToFileURL } = require("url");
 const fs = require("fs");
 const http = require("http");
 const puppeteer = require("puppeteer");
@@ -1547,7 +1548,7 @@ function buildHtmlDocument({ adminPages, teacherPages, coordinatorPages, student
 
 // ─── PDF ──────────────────────────────────────────────────────────────────────
 
-async function generatePdf(htmlContent, outputPath) {
+async function generatePdf(htmlPath, outputPath) {
   console.log("\nRendering PDF…");
   const browser = await puppeteer.launch({
     headless: true,
@@ -1555,13 +1556,16 @@ async function generatePdf(htmlContent, outputPath) {
   });
   try {
     const page = await browser.newPage();
-    await page.setContent(htmlContent, { waitUntil: "networkidle0" });
+    // Loaded from disk: with a large database the HTML exceeds 50 MB and setContent never ends.
+    const timeout = 180000;
+    await page.goto(pathToFileURL(htmlPath).href, { waitUntil: "load", timeout });
     await page.evaluate(() =>
       Promise.all(Array.from(document.images).map((img) =>
         img.complete ? Promise.resolve() : new Promise((r) => { img.onload = r; img.onerror = r; })
       ))
     );
     await page.pdf({
+      timeout,
       path: outputPath,
       format: "A4",
       landscape: true,
@@ -1630,7 +1634,7 @@ async function main() {
     console.log(`HTML → ${htmlPath}`);
 
     const pdfPath = path.join(outDir, "user-manual.pdf");
-    await generatePdf(htmlContent, pdfPath);
+    await generatePdf(htmlPath, pdfPath);
     console.log(`PDF  → ${pdfPath}`);
 
     console.log("\nDone!");
