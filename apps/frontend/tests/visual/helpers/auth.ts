@@ -14,12 +14,22 @@ export const creds = {
     email: process.env.VISUAL_STUDENT_EMAIL ?? "ana.garcia@academicore.com",
     password: process.env.VISUAL_STUDENT_PASSWORD ?? "student123",
   },
+  coordinator: {
+    email: process.env.VISUAL_COORDINATOR_EMAIL ?? "coord.sistemas@academicore.com",
+    password: process.env.VISUAL_COORDINATOR_PASSWORD ?? "coord123",
+  },
 };
 
-export async function login(page: Page, email: string, password: string): Promise<void> {
+/** The coordinator lands on the alert inbox instead of the dashboard. */
+export async function login(
+  page: Page,
+  email: string,
+  password: string,
+  landing = "**/dashboard",
+): Promise<void> {
   await page.goto("/login");
   await page.getByLabel("Correo electrónico").fill(email);
   await page.getByLabel("Contraseña").fill(password);
   await page.getByRole("button", { name: "Iniciar Sesión" }).click();
-  await page.waitForURL("**/dashboard", { timeout: 30_000 });
+  await page.waitForURL(landing, { timeout: 30_000 });
 }

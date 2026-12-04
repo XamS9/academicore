@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import Box from "@mui/material/Box";
 import Typography from "@mui/material/Typography";
 import Chip from "@mui/material/Chip";
@@ -12,11 +12,15 @@ import ArticleIcon from "@mui/icons-material/Article";
 import AssignmentIcon from "@mui/icons-material/Assignment";
 import GradingIcon from "@mui/icons-material/Grading";
 import MenuBookIcon from "@mui/icons-material/MenuBook";
+import NotificationsActiveIcon from "@mui/icons-material/NotificationsActive";
 import { groupsService } from "../../services/groups.service";
 import GroupContentPanel from "./panels/GroupContentPanel";
 import GroupEvaluationsPanel from "./panels/GroupEvaluationsPanel";
 import GroupGradesPanel from "./panels/GroupGradesPanel";
+import GroupRiskPanel from "./panels/GroupRiskPanel";
 import GroupSyllabusPanel from "./panels/GroupSyllabusPanel";
+
+const RISK_TAB = 4;
 
 interface GroupDetail {
   id: string;
@@ -32,7 +36,14 @@ export default function TeacherGroupDetailPage() {
   const { groupId } = useParams<{ groupId: string }>();
   const navigate = useNavigate();
   const [group, setGroup] = useState<GroupDetail | null>(null);
-  const [tab, setTab] = useState(0);
+  // The risk notification links straight to its tab.
+  const [searchParams] = useSearchParams();
+  const requestedTab = searchParams.get("tab");
+  const [tab, setTab] = useState(requestedTab === "riesgo" ? RISK_TAB : 0);
+
+  useEffect(() => {
+    if (requestedTab === "riesgo") setTab(RISK_TAB);
+  }, [requestedTab, groupId]);
 
   useEffect(() => {
     if (!groupId) return;
@@ -112,6 +123,11 @@ export default function TeacherGroupDetailPage() {
             iconPosition="start"
             label="Temario"
           />
+          <Tab
+            icon={<NotificationsActiveIcon fontSize="small" />}
+            iconPosition="start"
+            label="Riesgo"
+          />
         </Tabs>
       </Box>
 
@@ -120,6 +136,7 @@ export default function TeacherGroupDetailPage() {
       {tab === 1 && <GroupGradesPanel groupId={groupId} />}
       {tab === 2 && <GroupContentPanel groupId={groupId} periodStartDate={group?.academicPeriod?.startDate} />}
       {tab === 3 && <GroupSyllabusPanel groupId={groupId} />}
+      {tab === RISK_TAB && <GroupRiskPanel groupId={groupId} />}
     </Box>
   );
 }

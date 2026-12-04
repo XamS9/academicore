@@ -16,7 +16,16 @@ import DeleteIcon from "@mui/icons-material/Delete";
 import UploadIcon from "@mui/icons-material/Upload";
 import { useToast } from "../../hooks/useToast";
 import { systemSettingsService } from "../../services/system-settings.service";
+import { getApiErrorMessage } from "../../services/api";
 import AdmissionRejectionReasonsSettings from "./AdmissionRejectionReasonsSettings";
+import RiskSettingsSection, {
+  DEFAULT_RISK,
+  ReassessmentSection,
+  riskErrors,
+  type RiskParameters,
+} from "./RiskSettingsSection";
+
+const RISK_TAB = 4;
 
 interface SignatureBlock {
   image: string | null;
@@ -34,6 +43,7 @@ interface SettingsForm {
   cyclesPerYear: 1 | 2 | 3 | 4 | 6 | 12;
   minStudentsToOpenGroup: number;
   maxCreditsPerSubject: number;
+  risk: RiskParameters;
   sig1: SignatureBlock;
   sig2: SignatureBlock;
 }
@@ -48,6 +58,7 @@ const defaultForm: SettingsForm = {
   cyclesPerYear: 2,
   minStudentsToOpenGroup: 0,
   maxCreditsPerSubject: 24,
+  risk: DEFAULT_RISK,
   sig1: { image: null, name: "", title: "" },
   sig2: { image: null, name: "", title: "" },
 };
@@ -171,12 +182,21 @@ export default function SystemSettingsPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [updatedAt, setUpdatedAt] = useState<string | null>(null);
+  const [savedRisk, setSavedRisk] = useState<RiskParameters>(DEFAULT_RISK);
   const { toast, showToast, clearToast } = useToast();
 
   useEffect(() => {
     const load = async () => {
       try {
         const data = await systemSettingsService.get();
+        const risk: RiskParameters = {
+          riskEnabled: data.riskEnabled,
+          riskMinGradedWeightPct: Number(data.riskMinGradedWeightPct),
+          riskMediumThreshold: Number(data.riskMediumThreshold),
+          riskHighThreshold: Number(data.riskHighThreshold),
+          riskMaxCreditsReference: data.riskMaxCreditsReference,
+        };
+        setSavedRisk(risk);
         setForm({
           passingGrade: Number(data.passingGrade),
           maxSubjectsPerEnrollment: data.maxSubjectsPerEnrollment,
@@ -187,6 +207,7 @@ export default function SystemSettingsPage() {
           cyclesPerYear: (data.cyclesPerYear ?? 2) as SettingsForm["cyclesPerYear"],
           minStudentsToOpenGroup: Number(data.minStudentsToOpenGroup ?? 0),
           maxCreditsPerSubject: Number(data.maxCreditsPerSubject ?? 24),
+          risk,
           sig1: {
             image: data.signatureImage1 ?? null,
             name: data.signatureName1 ?? "",
@@ -208,7 +229,17 @@ export default function SystemSettingsPage() {
     load();
   }, []);
 
+  const riskChanged = JSON.stringify(form.risk) !== JSON.stringify(savedRisk);
+  const riskInvalid =
+    (riskChanged || form.risk.riskEnabled) &&
+    Object.values(riskErrors(form.risk, form.passingGrade)).some((e) => e !== null);
+
   const handleSave = async () => {
+    if (riskInvalid) {
+      setTab(RISK_TAB);
+      showToast("Revise los parámetros de alerta temprana", "error");
+      return;
+    }
     try {
       setSaving(true);
       const data = await systemSettingsService.update({
@@ -221,6 +252,8 @@ export default function SystemSettingsPage() {
         cyclesPerYear: form.cyclesPerYear,
         minStudentsToOpenGroup: form.minStudentsToOpenGroup,
         maxCreditsPerSubject: form.maxCreditsPerSubject,
+        // Sent only when edited: their rules must not block other settings.
+        ...(riskChanged ? form.risk : {}),
         signatureImage1: form.sig1.image,
         signatureName1: form.sig1.name || null,
         signatureTitle1: form.sig1.title || null,
@@ -229,9 +262,10 @@ export default function SystemSettingsPage() {
         signatureTitle2: form.sig2.title || null,
       });
       setUpdatedAt(data.updatedAt);
+      setSavedRisk(form.risk);
       showToast("Configuración guardada");
-    } catch {
-      showToast("Error al guardar configuración", "error");
+    } catch (err) {
+      showToast(getApiErrorMessage(err, "Error al guardar configuración"), "error");
     } finally {
       setSaving(false);
     }
@@ -254,8 +288,8 @@ export default function SystemSettingsPage() {
         Configuración del Sistema
       </Typography>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-        Parámetros globales, finanzas, certificados y catálogo de admisión. Los tres primeros bloques se guardan con un
-        solo botón; el tab Admisión guarda al crear o editar cada motivo.
+        Parámetros globales, finanzas, certificados, admisión y alerta temprana. Se guardan con un solo botón, salvo el tab
+        Admisión, que guarda al crear o editar cada motivo.
       </Typography>
 
       <Paper elevation={2} sx={{ borderRadius: 2 }}>
@@ -270,6 +304,7 @@ export default function SystemSettingsPage() {
           <Tab label="Finanzas" id="config-tab-1" aria-controls="config-panel-1" />
           <Tab label="Certificados" id="config-tab-2" aria-controls="config-panel-2" />
           <Tab label="Admisión" id="config-tab-3" aria-controls="config-panel-3" />
+          <Tab label="Alerta temprana" id="config-tab-4" aria-controls="config-panel-4" />
         </Tabs>
 
         <Box sx={{ p: 3 }} id="config-panel-root">
@@ -463,7 +498,15 @@ export default function SystemSettingsPage() {
             <AdmissionRejectionReasonsSettings />
           </SettingsTabPanel>
 
-          {tab < 3 && (
+          <SettingsTabPanel value={tab} index={RISK_TAB}>
+            <RiskSettingsSection
+              value={form.risk}
+              passingGrade={form.passingGrade}
+              onChange={(risk) => setForm({ ...form, risk })}
+            />
+          </SettingsTabPanel>
+
+          {tab !== 3 && (
             <>
               <Divider sx={{ my: 2 }} />
               <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 1 }}>
@@ -485,6 +528,11 @@ export default function SystemSettingsPage() {
               </Box>
             </>
           )}
+
+          <SettingsTabPanel value={tab} index={RISK_TAB}>
+            <Divider sx={{ my: 3 }} />
+            <ReassessmentSection />
+          </SettingsTabPanel>
         </Box>
       </Paper>
 

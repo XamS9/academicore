@@ -1,8 +1,9 @@
 import { Routes, Route, Navigate } from "react-router-dom";
 
-import { AuthProvider } from "./store/auth.context";
+import { AuthProvider, useAuth } from "./store/auth.context";
 import { StudentNavProvider } from "./store/student-nav.context";
 import PrivateRoute from "./components/auth/PrivateRoute";
+import RoleRoute from "./components/auth/RoleRoute";
 import StudentRouteGate from "./components/auth/StudentRouteGate";
 import AppLayout from "./components/layout/AppLayout";
 
@@ -40,6 +41,17 @@ import StudentPaymentsPage from "./pages/student/StudentPaymentsPage";
 import StudentSelfEnrollPage from "./pages/student/StudentSelfEnrollPage";
 import StudentGradesHistoryPage from "./pages/student/StudentGradesHistoryPage";
 import StudentCareerPage from "./pages/student/StudentCareerPage";
+import RiskAlertsPage from "./pages/coordinator/RiskAlertsPage";
+import RiskAlertDetailPage from "./pages/coordinator/RiskAlertDetailPage";
+import RiskModelPage from "./pages/admin/RiskModelPage";
+import CoordinatorCareersPage from "./pages/admin/CoordinatorCareersPage";
+
+/** The coordinator's work starts in the alert inbox; the other roles have a dashboard. */
+function HomePage() {
+  const { currentUser } = useAuth();
+  if (currentUser?.role === "COORDINATOR") return <Navigate to="/alertas-riesgo" replace />;
+  return <DashboardPage />;
+}
 
 export default function App() {
   return (
@@ -56,7 +68,7 @@ export default function App() {
         <Route element={<PrivateRoute />}>
           <Route path="/" element={<AppLayout />}>
             <Route index element={<Navigate to="/dashboard" replace />} />
-            <Route path="dashboard" element={<DashboardPage />} />
+            <Route path="dashboard" element={<HomePage />} />
             <Route path="academic-history" element={<AcademicHistoryPage />} />
             <Route path="certifications" element={<CertificationsPage />} />
             <Route path="ui-standards" element={<UIStandardsPage />} />
@@ -79,6 +91,15 @@ export default function App() {
             <Route path="calendario" element={<CalendarEventsPage />} />
             <Route path="pagos" element={<PaymentsPage />} />
             <Route path="reportes" element={<ReportsPage />} />
+            {/* SATA — Alerta temprana */}
+            <Route element={<RoleRoute roles={["ADMIN"]} />}>
+              <Route path="alertas-riesgo/modelo" element={<RiskModelPage />} />
+              <Route path="coordinadores" element={<CoordinatorCareersPage />} />
+            </Route>
+            <Route element={<RoleRoute roles={["COORDINATOR", "ADMIN"]} />}>
+              <Route path="alertas-riesgo" element={<RiskAlertsPage />} />
+              <Route path="alertas-riesgo/:id" element={<RiskAlertDetailPage />} />
+            </Route>
             {/* Admin + Teacher */}
             <Route path="contenido" element={<ContentPage />} />
             {/* Admin + Teacher + Student (read-only for students) */}

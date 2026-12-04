@@ -35,6 +35,7 @@ import {
   type Department,
 } from "../../services/departments.service";
 import { careersService } from "../../services/careers.service";
+import type { UserType } from "../../types";
 import { api, getApiErrorMessage } from "../../services/api";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -46,7 +47,7 @@ interface UserItem {
   firstName: string;
   lastName: string;
   email: string;
-  userType: "ADMIN" | "TEACHER" | "STUDENT";
+  userType: UserType;
   isActive: boolean;
 }
 
@@ -73,12 +74,14 @@ const USER_TYPE_LABELS: Record<string, string> = {
   ADMIN: "Administrador",
   TEACHER: "Docente",
   STUDENT: "Estudiante",
+  COORDINATOR: "Coordinador",
 };
 
-const USER_TYPE_COLORS: Record<string, "primary" | "success" | "warning"> = {
+const USER_TYPE_COLORS: Record<string, "primary" | "success" | "warning" | "info"> = {
   ADMIN: "primary",
   TEACHER: "success",
   STUDENT: "warning",
+  COORDINATOR: "info",
 };
 
 type AcademicStatus =
@@ -121,7 +124,7 @@ interface CreateForm {
   email: string;
   password: string;
   confirmPassword: string;
-  userType: "ADMIN" | "TEACHER" | "STUDENT";
+  userType: UserType;
   /** STUDENT */
   careerId: string;
   academicStatus: AcademicStatus;
@@ -152,7 +155,7 @@ interface GenericEditForm {
   firstName: string;
   lastName: string;
   email: string;
-  userType: "ADMIN" | "TEACHER" | "STUDENT";
+  userType: UserType;
 }
 
 // ─── Component ────────────────────────────────────────────────────────────────
@@ -734,6 +737,7 @@ export default function UsersPage() {
                 >
                   <MenuItem value="ADMIN">Administrador</MenuItem>
                   <MenuItem value="TEACHER">Docente</MenuItem>
+                  <MenuItem value="COORDINATOR">Coordinador académico</MenuItem>
                   <MenuItem value="STUDENT">Estudiante</MenuItem>
                 </Select>
               </FormControl>
@@ -863,12 +867,17 @@ export default function UsersPage() {
                 <Select
                   label="Rol"
                   value={genericEditForm.userType}
+                  // The API does not convert users to or from coordinator.
+                  disabled={genericEditForm.userType === "COORDINATOR"}
                   onChange={(e) =>
                     setGenericEditForm({ ...genericEditForm, userType: e.target.value as GenericEditForm["userType"] })
                   }
                 >
                   <MenuItem value="ADMIN">Administrador</MenuItem>
                   <MenuItem value="TEACHER">Docente</MenuItem>
+                  {genericEditForm.userType === "COORDINATOR" && (
+                    <MenuItem value="COORDINATOR">Coordinador académico</MenuItem>
+                  )}
                   <MenuItem value="STUDENT">Estudiante</MenuItem>
                 </Select>
               </FormControl>

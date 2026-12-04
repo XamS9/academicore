@@ -12,7 +12,7 @@ export interface AuthUser {
   id: string;
   name: string;
   email: string;
-  role: "ADMIN" | "TEACHER" | "STUDENT";
+  role: UserType;
   userType: UserType;
 }
 
@@ -22,7 +22,7 @@ interface AuthContextValue {
   login: (
     email: string,
     password: string,
-    role: "ADMIN" | "TEACHER" | "STUDENT",
+    role: UserType,
   ) => Promise<boolean>;
   logout: () => void;
 }
@@ -55,7 +55,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const login = async (
     email: string,
     password: string,
-    _role: "ADMIN" | "TEACHER" | "STUDENT",
+    _role: UserType,
   ): Promise<boolean> => {
     try {
       const { data } = await api.post("/auth/login", { email, password });
@@ -66,10 +66,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         id: payload.sub,
         name: `${data.user.firstName} ${data.user.lastName}`,
         email: data.user.email,
-        role: (payload.roles?.[0] ?? data.user.userType) as
-          | "ADMIN"
-          | "TEACHER"
-          | "STUDENT",
+        role: (payload.roles?.[0] ?? data.user.userType) as UserType,
         userType: data.user.userType as UserType,
       };
       setCurrentUser(user);
