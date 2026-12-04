@@ -6,6 +6,7 @@ import {
   utcDayNumber,
 } from "../../shared/enrollment-phase";
 import { notificationsService } from "../notifications/notifications.service";
+import { earlyWarningService } from "../early-warning/early-warning.service";
 import {
   CreateAcademicPeriodDto,
   UpdateAcademicPeriodDto,
@@ -420,6 +421,9 @@ class AcademicPeriodsService {
       });
     });
 
+    // SATA: CE3 «período cerrado» and final results, after the close is committed
+    const expiredAlerts = await earlyWarningService.periodClosed(id, adminUserId);
+
     // Notify all students enrolled in this period
     const affectedEnrollments = await prisma.enrollment.findMany({
       where: { academicPeriodId: id },
@@ -437,7 +441,7 @@ class AcademicPeriodsService {
       });
     }
 
-    return { success: true, periodName: period.name };
+    return { success: true, periodName: period.name, expiredAlerts };
   }
 }
 

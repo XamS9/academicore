@@ -6,12 +6,15 @@ export class SystemSettingsController {
   constructor(private service: SystemSettingsService) {}
 
   get = async (
-    _req: Request,
+    req: Request,
     res: Response,
     next: NextFunction,
   ): Promise<void> => {
     try {
-      const result = await this.service.get();
+      const result =
+        req.user!.userType === "STUDENT"
+          ? await this.service.getForStudent()
+          : await this.service.get();
       res.json(result);
     } catch (err) {
       next(err);

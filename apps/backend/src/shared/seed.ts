@@ -2,7 +2,7 @@
  * Academicore — Database seed
  *
  * Demo dataset covering major entities and enum values for QA: roles (ADMIN,
- * TEACHER, STUDENT), users (active/inactive), two teachers + E2E trio (admin,
+ * TEACHER, STUDENT, COORDINATOR), users (active/inactive), two teachers + E2E trio (admin,
  * teacher, student), many students
  * (every AcademicStatus), two active careers + one inactive career, active and
  * inactive subjects, prerequisites, periods (OPEN / GRADING / CLOSED),
@@ -76,7 +76,7 @@ export async function runSeed(prisma: PrismaClient): Promise<void> {
   );
 
   // ── 1. ROLES ────────────────────────────────────────────────────────────────
-  const [adminRole, teacherRole, studentRole] = await Promise.all([
+  const [adminRole, teacherRole, studentRole, coordinatorRole] = await Promise.all([
     prisma.role.upsert({
       where: { name: "ADMIN" },
       update: {},
@@ -91,6 +91,11 @@ export async function runSeed(prisma: PrismaClient): Promise<void> {
       where: { name: "STUDENT" },
       update: {},
       create: { name: "STUDENT", description: "Estudiante" },
+    }),
+    prisma.role.upsert({
+      where: { name: "COORDINATOR" },
+      update: {},
+      create: { name: "COORDINATOR", description: "Coordinador académico" },
     }),
   ]);
 
@@ -286,6 +291,33 @@ export async function runSeed(prisma: PrismaClient): Promise<void> {
       totalSemesters: 6,
       isActive: false,
     },
+  });
+
+  // ── 4b. COORDINATOR (SATA) — attends the alerts of ISC only; LAE has none on purpose
+  const coordinatorUser = await prisma.user.upsert({
+    where: { email: "coord.sistemas@academicore.com" },
+    update: {},
+    create: {
+      userType: "COORDINATOR",
+      firstName: "Patricia",
+      lastName: "Coordinadora",
+      email: "coord.sistemas@academicore.com",
+      passwordHash: await hash("coord123"),
+    },
+  });
+  await prisma.userRole.upsert({
+    where: {
+      userId_roleId: { userId: coordinatorUser.id, roleId: coordinatorRole.id },
+    },
+    update: {},
+    create: { userId: coordinatorUser.id, roleId: coordinatorRole.id },
+  });
+  await prisma.coordinatorCareer.upsert({
+    where: {
+      userId_careerId: { userId: coordinatorUser.id, careerId: career.id },
+    },
+    update: {},
+    create: { userId: coordinatorUser.id, careerId: career.id },
   });
 
   // ── 5. TEACHER & STUDENT SUB-TYPES ───────────────────────────────────────────
@@ -3327,6 +3359,7 @@ export async function runSeed(prisma: PrismaClient): Promise<void> {
         cyclesPerYear: 2,
         minStudentsToOpenGroup: 4,
         maxCreditsPerSubject: 24,
+        riskEnabled: true,
         updatedBy: adminUser.id,
         signatureImage1: SIGNATURE_1_BASE64,
         signatureName1: "Rector/a",
@@ -3849,6 +3882,7 @@ export async function runSeed(prisma: PrismaClient): Promise<void> {
   console.log("   Admin:    admin@academicore.com          / admin123");
   console.log("   Teacher:  prof.garcia@academicore.com   / teacher123");
   console.log("   Student:  ana.garcia@academicore.com    / student123");
+  console.log("   Coord.:   coord.sistemas@academicore.com / coord123  → alertas de riesgo de ISC");
   console.log("");
   console.log("   E2E accounts (misma convención role123 que demo: admin123 / teacher123 / student123):");
   console.log("   Admin:    admin.e2e@academicore.com    / admin123");

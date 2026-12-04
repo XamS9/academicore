@@ -1,4 +1,4 @@
-import { NotificationType } from "@prisma/client";
+import { NotificationType, Prisma } from "@prisma/client";
 import { prisma } from "../../shared/prisma.client";
 import type { NotificationQuery } from "./notifications.dto";
 
@@ -48,7 +48,7 @@ export class NotificationsService {
     return prisma.notification.create({ data });
   }
 
-  /** Create notifications for multiple users at once */
+  /** Create notifications for multiple users at once, optionally inside a transaction */
   async createBulk(
     userIds: string[],
     data: {
@@ -58,9 +58,10 @@ export class NotificationsService {
       relatedEntity?: string;
       relatedEntityId?: string;
     },
+    db: Prisma.TransactionClient = prisma,
   ) {
     if (userIds.length === 0) return;
-    return prisma.notification.createMany({
+    return db.notification.createMany({
       data: userIds.map((userId) => ({ userId, ...data })),
       skipDuplicates: true,
     });
