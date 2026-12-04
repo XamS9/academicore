@@ -20,11 +20,11 @@ async function main() {
     const testPeriod = cohort.periods[cohort.periods.length - 1].id;
     const train = all.filter((e) => e.periodId !== testPeriod);
     const test = all.filter((e) => e.periodId === testPeriod);
-    const rows = buildTrainingRows(train, config);
+    const rows = await buildTrainingRows(train, config);
     const started = Date.now();
     const spec = await trainLogisticRegression(rows);
     const trainingMs = Date.now() - started;
-    const metrics = evaluateModel(test, config, { id: "offline", ...spec });
+    const metrics = await evaluateModel(test, config, { id: "offline", ...spec });
     const gate = activationGate(metrics);
 
     console.log(`\n=== seed ${seed} ===`);

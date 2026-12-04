@@ -15,6 +15,7 @@
     "prisma:seed": "ts-node prisma/seed.ts",
     "db:setup": "npm run prisma:migrate && ts-node prisma/seed.ts",
     "sata:cohort": "ts-node --transpile-only scripts/generate-synthetic-cohort.ts",
+    "sata:measure": "ts-node --transpile-only scripts/measure-sata.ts",
     "sata:evaluate": "ts-node --transpile-only scripts/evaluate-sata-offline.ts"
   },
   "dependencies": {

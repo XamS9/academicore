@@ -11,6 +11,8 @@ import type {
   RiskConfig,
 } from "../assessment/types";
 
+import { breathe } from "./breathe";
+
 export const CUTS = [30, 50, 70] as const;
 export type Cut = (typeof CUTS)[number];
 
@@ -116,12 +118,13 @@ export interface TrainingRow {
  * seen just before the next grade, has missed evaluations; without it the model could
  * not learn MISS and would ignore it in live evaluations.
  */
-export function buildTrainingRows(
+export async function buildTrainingRows(
   enrollments: ClosedEnrollment[],
   config: RiskConfig,
-): TrainingRow[] {
+): Promise<TrainingRow[]> {
   const rows: TrainingRow[] = [];
-  for (const e of enrollments) {
+  for (const [i, e] of enrollments.entries()) {
+    await breathe(i);
     if (e.grades.length === 0) continue;
     const counts = new Set(CUTS.map((cut) => gradesForCut(e, cut)));
     for (const count of counts) {

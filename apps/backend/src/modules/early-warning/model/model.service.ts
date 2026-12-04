@@ -98,7 +98,7 @@ export class ModelService {
     const enrollments = await loadClosedEnrollments(prisma, periods.map((p) => p.id));
     const training = enrollments.filter((e) => e.periodId !== test.id);
     const holdout = enrollments.filter((e) => e.periodId === test.id);
-    const rows = buildTrainingRows(training, config);
+    const rows = await buildTrainingRows(training, config);
     const failures = rows.filter((r) => r.failed).length;
     if (Math.min(failures, rows.length - failures) < MIN_ROWS_PER_CLASS) {
       throw new HttpError(
@@ -109,7 +109,7 @@ export class ModelService {
 
     const { iterations, converged, ...spec } = await trainLogisticRegression(rows);
     const metrics: StoredMetrics = {
-      ...evaluateModel(holdout, config, { id: "candidate", ...spec }),
+      ...(await evaluateModel(holdout, config, { id: "candidate", ...spec })),
       testPeriodId: test.id,
       trainingEnrollments: training.length,
       testEnrollments: holdout.length,

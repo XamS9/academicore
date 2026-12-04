@@ -1,4 +1,5 @@
 import type { ActiveModel, RiskConfig } from "../assessment/types";
+import { breathe } from "./breathe";
 import { CUTS, gradesForCut, replay, type ClosedEnrollment, type Cut } from "./training-dataset";
 
 export const MIN_AUC_GAIN = 0.05;
@@ -123,11 +124,11 @@ function firstHighWeight(
 const finite = (v: number | null) => (v !== null && Number.isFinite(v) ? v : null);
 
 /** Metrics CI1–CI5 on the holdout periods, replaying every enrollment at each cut. */
-export function evaluateModel(
+export async function evaluateModel(
   holdout: ClosedEnrollment[],
   config: RiskConfig,
   model: ActiveModel,
-): ModelMetrics {
+): Promise<ModelMetrics> {
   const enrollments = holdout.filter((e) => e.grades.length > 0);
   const cuts = {} as Record<Cut, CutMetrics>;
   let calibrationBins: CalibrationBin[] = [];
@@ -137,7 +138,8 @@ export function evaluateModel(
     const byModel: Prediction[] = [];
     const byRules: Prediction[] = [];
     const byAverage: Prediction[] = [];
-    for (const e of enrollments) {
+    for (const [i, e] of enrollments.entries()) {
+      await breathe(i);
       const count = gradesForCut(e, cut);
       const failed = !e.passed;
       const m = replay(e, count, config, model);
@@ -179,15 +181,21 @@ export function evaluateModel(
     .sort((a, b) => a.career.localeCompare(b.career));
   const rates = careerMetrics.filter((c) => c.compared).map((c) => c.falseNegativeRate!);
 
-  const failedEnrollments = enrollments.filter((e) => !e.passed);
+  const firstHigh = { model: [] as number[], rules: [] as number[] };
+  for (const [i, e] of enrollments.filter((x) => !x.passed).entries()) {
+    await breathe(i);
+    firstHigh.model.push(firstHighWeight(e, config, model));
+    firstHigh.rules.push(firstHighWeight(e, config, null));
+  }
+
   return {
     cuts,
     calibration: calibrationBins,
     careers: careerMetrics,
     falseNegativeGap: rates.length >= 2 ? Math.max(...rates) - Math.min(...rates) : null,
     medianFirstHighPct: {
-      model: finite(median(failedEnrollments.map((e) => firstHighWeight(e, config, model)))),
-      rules: finite(median(failedEnrollments.map((e) => firstHighWeight(e, config, null)))),
+      model: finite(median(firstHigh.model)),
+      rules: finite(median(firstHigh.rules)),
     },
   };
 }

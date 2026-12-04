@@ -114,10 +114,10 @@ describe("synthetic cohort", () => {
 
   it("harness: the trained model ranks better than the average rule on the holdout", async () => {
     const last = cohort.periods.at(-1)!.id;
-    const rows = buildTrainingRows(enrollments.filter((e) => e.periodId !== last), config);
+    const rows = await buildTrainingRows(enrollments.filter((e) => e.periodId !== last), config);
     expect(rows.some((r) => r.features.MISS! > 0)).toBe(true);
     const model = { id: "t", ...(await trainLogisticRegression(rows, { maxIterations: 800 })) };
-    const m = evaluateModel(enrollments.filter((e) => e.periodId === last), config, model);
+    const m = await evaluateModel(enrollments.filter((e) => e.periodId === last), config, model);
     expect(m.cuts[50].auc.model!).toBeGreaterThan(m.cuts[50].auc.average!);
     expect(m.cuts[50].brier.model!).toBeLessThan(m.cuts[50].brier.rules!);
     expect(m.careers.map((c) => c.career)).toEqual(["ISC", "LAE"]);
