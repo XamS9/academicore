@@ -481,6 +481,70 @@ describe.skipIf(!run)("integration: SATA", () => {
     });
   });
 
+  describe("7.0", () => {
+    const CODES = ["GW", "AVG", "TREND", "MISS", "ATT", "PRE", "GPA", "FAILS", "LOAD", "DROPS", "REQ"];
+    /** Only the intercept matters, so p is known: σ(intercept). */
+    async function version(intercept: number, auc: number) {
+      const last = await prisma.riskModel.aggregate({ _max: { version: true } });
+      const cut = { auc: { model: auc, rules: 0.8, average: 0.75 } };
+      return prisma.riskModel.create({
+        data: {
+          version: (last._max.version ?? 0) + 1, trainedBy: admin.id, trainingPeriods: [],
+          featureSpec: Object.fromEntries(CODES.map((c) => [c, { mean: 0, std: 1 }])),
+          coefficients: { intercept, ...Object.fromEntries(CODES.map((c) => [c, 0])) },
+          metrics: { cuts: { 30: cut, 50: cut, 70: cut }, falseNegativeGap: 0.02 },
+        },
+      });
+    }
+
+    it("R6: the gate, activation, evaluation with the model and back to the rules", async () => {
+      const wasActive = await prisma.riskModel.findFirst({ where: { isActive: true } });
+      const worse = await version(0, 0.79);
+      const first = await version(2, 0.9);
+      const second = await version(-3, 0.9);
+      const url = "/early-warning/models";
+      try {
+        expect(await call(admin, "POST", `${url}/${worse.id}/activate`)).toMatchObject({ status: 409, body: { error: expect.stringContaining("no supera") } });
+        expect((await call(admin, "POST", `${url}/${first.id}/activate`)).body).toMatchObject({ isActive: true });
+        const c = await course([50, 50]);
+        await grade(c.s.id, c.e[0], 75);
+        const latest = () => prisma.riskAssessment.findFirstOrThrow({ where: { studentId: c.s.id, isLatest: true } });
+        expect(await latest()).toMatchObject({ method: "MODEL", modelId: first.id, level: "HIGH" });
+        expect(Number((await latest()).probability)).toBeCloseTo(0.8808, 4);
+
+        // A single active version
+        expect((await call(admin, "POST", `${url}/${second.id}/activate`)).status).toBe(200);
+        expect((await prisma.riskModel.findMany({ where: { isActive: true } })).map((m) => m.id)).toEqual([second.id]);
+        await grade(c.s.id, c.e[0], 75);
+        expect(await latest()).toMatchObject({ modelId: second.id, level: "LOW" });
+        expect((await alertOf(c.s.id))!.status).toBe("RESOLVED");
+
+        expect((await call(admin, "POST", `${url}/${second.id}/deactivate`)).body.isActive).toBe(false);
+        await grade(c.s.id, c.e[0], 75);
+        expect(await latest()).toMatchObject({ method: "RULES", modelId: null });
+        expect(await prisma.auditLog.count({ where: { entityType: "risk_model", performedBy: admin.id } })).toBe(3);
+      } finally {
+        const ids = [worse.id, first.id, second.id];
+        await prisma.riskAssessment.updateMany({ where: { modelId: { in: ids } }, data: { modelId: null } });
+        await prisma.riskModel.deleteMany({ where: { id: { in: ids } } });
+        if (wasActive) await prisma.riskModel.update({ where: { id: wasActive.id }, data: { isActive: true } });
+      }
+    });
+
+    it("rejects periods that cannot train a model", async () => {
+      const [a, b] = [await course([100]), await course([100])];
+      const train = (trainingPeriodIds: string[], testPeriodId: string) =>
+        call(admin, "POST", "/early-warning/models/train", { trainingPeriodIds, testPeriodId });
+      expect((await train([a.period.id], a.period.id)).status).toBe(400);
+      expect((await train([a.period.id], crypto.randomUUID())).status).toBe(404);
+      expect((await train([a.period.id], b.period.id)).body.error).toContain("períodos cerrados");
+      await prisma.academicPeriod.updateMany({ where: { id: { in: [a.period.id, b.period.id] } }, data: { status: "CLOSED" } });
+      expect((await train([a.period.id], b.period.id)).body.error).toContain("posterior");
+      await prisma.academicPeriod.update({ where: { id: b.period.id }, data: { startDate: new Date("2031-01-01") } });
+      expect((await train([a.period.id], b.period.id)).body.error).toContain("suficientes");
+    });
+  });
+
   it("database constraints back the invariants", async () => {
     const c = await course([50, 50]);
     await grade(c.s.id, c.e[0], 5);
