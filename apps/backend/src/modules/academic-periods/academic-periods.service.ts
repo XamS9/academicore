@@ -419,7 +419,8 @@ class AcademicPeriodsService {
           },
         },
       });
-    });
+      // The default limit of 5 s is not enough for a few thousand enrollments.
+    }, { maxWait: 15_000, timeout: 120_000 });
 
     // SATA: CE3 «período cerrado» and final results, after the close is committed
     const expiredAlerts = await earlyWarningService.periodClosed(id, adminUserId);

@@ -324,7 +324,10 @@ Types: Examen, Practica, Proyecto, etc.
 | Record | `POST /api/grades` | Upsert (evaluationId, studentId, score) |
 | Bulk record | `POST /api/grades/bulk` | Transactional array upsert |
 
-**Rule:** Score stored as decimal(5,2). `gradedBy` captures the user who entered the grade.
+**Rules:**
+- Score stored as decimal(5,2) and never above the evaluation's `maxScore` (HTTP 400). `maxScore` cannot be lowered below a grade already given.
+- `gradedBy` captures the user who entered the grade. `gradedAt` changes only when the score changes: saving the whole grade matrix again keeps the dates of the other grades.
+- After the grades are committed, the affected enrollments are sent to the early warning system (Process 31). Saving a grade never waits for it and never fails because of it.
 
 ---
 
@@ -339,8 +342,8 @@ Types: Examen, Practica, Proyecto, etc.
 | 3 | Calculate total weight of all evaluations in the group |
 | 4 | Calculate weight already graded for this student |
 | 5 | If `graded_weight < total_weight` → EXIT (wait for remaining grades) |
-| 6 | Calculate weighted final grade: `SUM(score * weight / 100.0)` |
-| 7 | Determine `passed = (finalGrade >= 60.00)` |
+| 6 | Calculate weighted final grade: `SUM(score / max_score * 100 * weight) / SUM(weight)` |
+| 7 | Determine `passed = (finalGrade >= system_settings.passing_grade)` (60 if there are no settings) |
 | 8 | Determine attemptNumber (increment on retry, keep on update) |
 | 9 | UPSERT into `academic_records` |
 
@@ -354,7 +357,7 @@ Types: Examen, Practica, Proyecto, etc.
 | `GET /api/academic-records/student/:studentId/passed` | Passed subjects only |
 | `GET /api/academic-records/student/:studentId/failed` | Failed subjects only |
 
-**Rules:** Final grade only generated when ALL evaluations are graded. Pass threshold: >= 60.00. GPA: `SUM(grade * credits) / SUM(credits)`.
+**Rules:** Final grade only generated when ALL evaluations are graded. Pass threshold: `passingGrade` in System Settings. Changing the rule or the threshold does not recalculate existing records; a record is recalculated when one of its grades is saved again. GPA: `SUM(grade * credits) / SUM(credits)`.
 
 ---
 
@@ -484,7 +487,7 @@ The UI shows each item's `createdAt` as "Publicado el DD MMM YYYY" for both teac
 
 ## 16. System Settings Management
 
-**Actors:** ADMIN (read/write), TEACHER/STUDENT (read)
+**Actors:** ADMIN (read/write), TEACHER/COORDINATOR/STUDENT (read; students do not receive the `risk*` fields)
 
 Single-row configuration table that controls system-wide academic parameters. Previously hardcoded values are now admin-configurable.
 
@@ -500,6 +503,11 @@ Single-row configuration table that controls system-wide academic parameters. Pr
 | Inscription fee | `inscriptionFee` | 5000 | Amount for the automatic **first enrollment per period** inscription charge. Used when creating the pending `StudentFee` tied to the active `"inscripci"` fee concept. If set to **0**, the automatic inscription fee is not generated. |
 | Cycles per year | `cyclesPerYear` | 2 | Must be one of **1, 2, 3, 4, 6, 12**. **Months per academic cycle** = `12 / cyclesPerYear` (e.g. 2 → 6 months per period). Drives how many monthly tuition installments are generated per period. |
 | Max credits per subject | `maxCreditsPerSubject` | 24 | Upper limit for `Subject.credits` on create/update. Enforced by `subjects.service`. Admins cannot lower this value while any non-deleted subject has a higher `credits` count. |
+| Early warning enabled | `riskEnabled` | false | Turns on risk evaluation (Process 31). The demo seed sets it to true. |
+| Minimum evidence | `riskMinGradedWeightPct` | 20 | Graded weight (%) from which an assessment can open alerts. Must be ≤ 100 − `passingGrade`. |
+| MEDIUM threshold | `riskMediumThreshold` | 0.35 | Probability of failing from which the level is MEDIUM. Must be below the HIGH one. |
+| HIGH threshold | `riskHighThreshold` | 0.60 | Probability of failing from which the level is HIGH and an alert opens. |
+| Reference credits | `riskMaxCreditsReference` | 30 | Credits that count as a 100 % load. |
 
 ### Operations
 
@@ -524,7 +532,7 @@ Polling-based notification system. Other services create notifications as side e
 
 ### Notification Types
 
-`GRADE_POSTED`, `ENROLLMENT_CONFIRMED`, `CERTIFICATION_ISSUED`, `ANNOUNCEMENT`, `PAYMENT_DUE`, `PAYMENT_CONFIRMED`, `GENERAL`
+`GRADE_POSTED`, `ENROLLMENT_CONFIRMED`, `CERTIFICATION_ISSUED`, `ANNOUNCEMENT`, `PAYMENT_DUE`, `PAYMENT_CONFIRMED`, `GENERAL`, `RISK_ALERT`
 
 ### Operations
 
@@ -545,6 +553,7 @@ Polling-based notification system. Other services create notifications as side e
 | Announcement published | `announcements.service` → `create()` | `ANNOUNCEMENT` |
 | Fee assigned | `payments.service` → `assignFee()` | `PAYMENT_DUE` |
 | Payment confirmed | `payments.service` → `pay()` | `PAYMENT_CONFIRMED` |
+| Risk alert opened or reopened | `early-warning` → `alerts.service` | `RISK_ALERT` (teacher → group, coordinators → alert) |
 
 **Frontend:** Bell icon with badge in TopBar, polls unread count every 30 seconds.
 
@@ -876,7 +885,8 @@ Body: `{ force: boolean }`
 5. Deactivate all `Group` rows in the period (`isActive=false`)
 6. Update `AcademicPeriod`: `status=CLOSED`, `isActive=false`, `enrollmentOpen=false`
 7. Write AuditLog entry
-8. Send GENERAL notification to all students: "Tu período académico ha sido cerrado. Tus calificaciones finales ya están disponibles."
+8. After the commit: expire the period's active risk alerts with the final result (Process 31). If this step fails the close stands and `expiredAlerts` is `null` in the response
+9. Send GENERAL notification to all students: "Tu período académico ha sido cerrado. Tus calificaciones finales ya están disponibles."
 
 **Rules:**
 - A period must be in GRADING status to be closed
@@ -1005,6 +1015,70 @@ The admission document check rides on the existing `academicStatus` gate:
 - `users.service.toggleActive()` checks `admissionDocumentsService.allRequiredApproved(studentId)` before activating a STUDENT
 - If any required doc is missing or not APPROVED, activation fails with HTTP 400
 - `enrollments.service` already rejects enrollment for non-ACTIVE students (line 20) — no additional code needed
+
+---
+
+## 31. Early Academic Warning (SATA)
+
+**Actors:** System (evaluates), TEACHER (reads their own groups), COORDINATOR (works the alerts of their careers), ADMIN (parameters, reevaluation, model, coordinator assignment; reads every alert). Students never see SATA data.
+
+Estimates the probability that a student fails each enrolled subject, explains it, opens alerts and records what was done. It never changes `students.academic_status` nor an enrollment. Design documents: `docs/tareas markdown/`. What was built and how it differs from them: `docs/sata/IMPLEMENTATION_NOTES.md`.
+
+### Risk evaluation (2.0)
+
+| Step | Description |
+|------|-------------|
+| 1 | Triggered when a grade is committed (single or bulk), or by the admin for a whole period (optionally one career) |
+| 2 | Stops if `riskEnabled` is false, the period is CLOSED or the subject is not `ENROLLED` |
+| 3 | Computes 11 indicators: graded weight, average, trend, missed submissions, attempt, prerequisite grade, GPA, pending failed subjects, load, drops and required average |
+| 4 | Projects the final grade and the average required on the remaining weight |
+| 5 | Estimates the probability with the active model, or with fixed rules if there is none. Skipped when the result is already decided |
+| 6 | Assigns LOW, MEDIUM or HIGH and writes the main factors in Spanish |
+| 7 | Stores the assessment (history is kept) and, in the same transaction, updates the alert |
+
+**Rules:** While the period is OPEN the total weight is at least `maxEvaluationWeight`, because teachers may still be adding evaluations. Below `riskMinGradedWeightPct` the assessment is stored but opens no alert.
+
+### Alerts (3.0)
+
+`OPEN → ACKNOWLEDGED → IN_INTERVENTION → RESOLVED / DISMISSED / EXPIRED`
+
+| Event | Effect |
+|-------|--------|
+| Level changes to HIGH | Opens the alert, or reopens it if it was resolved or dismissed. Notifies the group's teacher and the coordinators of the student's career |
+| Level changes to LOW | Resolves the active alert automatically |
+| Coordinator takes it | ACKNOWLEDGED, with a person responsible |
+| Coordinator registers an intervention | IN_INTERVENTION. Type, date (not in the future) and notes (≥ 10 characters) |
+| Coordinator resolves | RESOLVED, with a note (≥ 10 characters) |
+| Coordinator dismisses | DISMISSED, with a reason (≥ 10 characters). Not allowed if it has interventions |
+| Period closes | Active alerts become EXPIRED. Every alert stores whether the student passed |
+
+Each status change writes an `audit_logs` row with `entityType = 'risk_alert'`. An action not allowed in the current status answers 409.
+
+### Predictive model (7.0)
+
+The admin trains a logistic regression with closed periods and tests it on a later one. A version can be activated only if its AUC beats the rules and beats the «average below the passing grade» rule by 0.05, and the false-negative rate differs by at most 10 points between careers. Activation affects the next evaluations; use the reevaluation to apply it to the current period.
+
+### Endpoints (`/api/early-warning`)
+
+| Endpoint | Roles |
+|----------|-------|
+| `POST /reassess`, `GET /reassess/preview`, `GET /reassess/:jobId` | ADMIN |
+| `GET /alerts`, `GET /alerts/:id` | COORDINATOR (own careers), ADMIN |
+| `PATCH /alerts/:id/acknowledge`, `/resolve`, `/dismiss`, `POST /alerts/:id/interventions` | COORDINATOR (own careers) |
+| `GET /groups/:groupId/risk` | TEACHER (own groups), ADMIN |
+| `POST /periods/:periodId/expire-alerts` | ADMIN — repeats the last step of the period close if it failed |
+| `GET /models`, `POST /models/train`, `POST /models/:id/activate`, `/deactivate` | ADMIN |
+| `GET /coordinators`, `PUT /coordinators/:userId/careers` | ADMIN |
+
+### Frontend
+
+| Screen | Route |
+|--------|-------|
+| Group tab «Riesgo» (teacher) | `/mis-grupos/:groupId?tab=riesgo` |
+| Alert inbox and detail | `/alertas-riesgo`, `/alertas-riesgo/:id` |
+| Parameters and reevaluation | `/configuracion`, tab «Alerta temprana» |
+| Predictive model | `/alertas-riesgo/modelo` |
+| Coordinators by career | `/coordinadores` |
 
 ---
 

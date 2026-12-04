@@ -3,7 +3,7 @@
 // Source of truth: apps/backend/prisma/schema.prisma
 // Keep this file in sync whenever the Prisma schema changes.
 //
-// Tables: 38
+// Tables: 43
 //   users, students, teachers, roles, user_roles,
 //   careers, subjects, subject_prerequisites, career_subjects,
 //   academic_periods, classrooms, groups, group_classrooms,
@@ -15,7 +15,9 @@
 //   notifications, fee_concepts, student_fees, payments,
 //   announcements, calendar_events, departments,
 //   syllabus_topics, group_topic_progress,
-//   admission_document_rejection_reasons, admission_documents
+//   admission_document_rejection_reasons, admission_documents,
+//   risk_assessments, risk_alerts, risk_interventions, risk_models,
+//   coordinator_careers
 // ============================================================
 
 // ─── ENUMS ──────────────────────────────────────────────────
@@ -24,6 +26,7 @@ Enum UserType {
   STUDENT
   TEACHER
   ADMIN
+  COORDINATOR
 }
 
 Enum AcademicStatus {
@@ -92,6 +95,7 @@ Enum NotificationType {
   PAYMENT_DUE
   PAYMENT_CONFIRMED
   GENERAL
+  RISK_ALERT
 }
 
 Enum FeeStatus {
@@ -145,6 +149,35 @@ Enum TuitionRequestStatus {
   APPROVED
   REJECTED
   CANCELLED
+}
+
+Enum RiskLevel {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+Enum RiskMethod {
+  RULES
+  MODEL
+}
+
+Enum RiskAlertStatus {
+  OPEN
+  ACKNOWLEDGED
+  IN_INTERVENTION
+  RESOLVED
+  DISMISSED
+  EXPIRED
+}
+
+Enum InterventionType {
+  MEETING
+  TUTORING
+  MESSAGE
+  LOAD_ADJUSTMENT
+  REFERRAL
+  OTHER
 }
 
 // ─── TABLES ─────────────────────────────────────────────────
@@ -495,6 +528,11 @@ Table system_settings {
   cycles_per_year             smallint      [not null, default: 2, note: 'Academic cycles per calendar year; months per cycle = 12 / cycles_per_year']
   min_students_to_open_group  smallint      [not null, default: 0, note: 'Min enrolled students to treat group as «open». 0 = off; under-min groups may allow tutoría requests after enrollment closes']
   max_credits_per_subject     smallint      [not null, default: 24, note: 'Maximum credits allowed per subject (catalog validation)']
+  risk_enabled                boolean       [not null, default: false, note: 'SATA on/off']
+  risk_min_graded_weight_pct  decimal(5,2)  [not null, default: 20, note: 'Evidence needed to open alerts; <= 100 - passing_grade (checked by the API)']
+  risk_medium_threshold       decimal(5,4)  [not null, default: 0.35, note: 'CHECK 0 < medium < high < 1']
+  risk_high_threshold         decimal(5,4)  [not null, default: 0.60]
+  risk_max_credits_reference  smallint      [not null, default: 30, note: 'Credits that count as a 100 % load']
   signature_image_1           text          [note: 'Base64 or URL for first signature image on certificates']
   signature_name_1            varchar(200)  [note: 'Name below first signature']
   signature_title_1           varchar(200)  [note: 'Title/role below first signature']
@@ -682,4 +720,101 @@ Table admission_documents {
   }
 
   Note: 'Scanned documents uploaded during student self-registration. Required types (ID_CARD, HIGH_SCHOOL_DIPLOMA, PHOTO) must all be APPROVED before admin can activate the student account.'
+}
+
+// ─── SATA — Early academic warning ──────────────────────────
+
+Table risk_assessments {
+  id                     uuid          [pk, default: `gen_random_uuid()`]
+  student_id             uuid          [not null, ref: > students.id]
+  group_id               uuid          [not null, ref: > groups.id]
+  academic_period_id     uuid          [not null, ref: > academic_periods.id]
+  model_id               uuid          [null, ref: > risk_models.id, note: 'Null when method = RULES']
+  computed_at            timestamptz   [not null, default: `now()`]
+  graded_weight_pct      decimal(5,2)  [not null]
+  current_avg            decimal(5,2)
+  required_avg_remaining decimal(7,2)  [note: 'Null if no weight remains; can exceed 100 or be negative']
+  projected_grade        decimal(5,2)
+  probability            decimal(5,4)  [not null, note: 'CHECK 0..1']
+  level                  RiskLevel     [not null]
+  method                 RiskMethod    [not null]
+  sufficient_evidence    boolean       [not null]
+  features               jsonb         [not null, note: 'The 11 indicators']
+  factors                jsonb         [not null, note: 'Up to 4 of {code, contribution, text}']
+  is_latest              boolean       [not null, default: true]
+
+  indexes {
+    (group_id, is_latest) [name: 'idx_risk_assessment_group_latest']
+    (student_id, academic_period_id) [name: 'idx_risk_assessment_student_period']
+    (student_id, group_id, computed_at) [name: 'idx_risk_assessment_history']
+    (student_id, group_id) [unique, name: 'uq_risk_assessment_latest', note: 'Partial: WHERE is_latest']
+  }
+
+  Note: 'Insert-only: after the insert only is_latest changes.'
+}
+
+Table risk_alerts {
+  id                 uuid            [pk, default: `gen_random_uuid()`]
+  student_id         uuid            [not null, ref: > students.id]
+  group_id           uuid            [null, ref: > groups.id, note: 'Always set in this version']
+  academic_period_id uuid            [not null, ref: > academic_periods.id]
+  last_assessment_id uuid            [not null, ref: > risk_assessments.id]
+  level              RiskLevel       [not null]
+  status             RiskAlertStatus [not null, default: 'OPEN']
+  opened_at          timestamptz     [not null, default: `now()`, note: 'Opening or last reopening']
+  assigned_to        uuid            [null, ref: > users.id]
+  resolved_at        timestamptz     [note: 'Resolved, dismissed or expired']
+  resolution_note    varchar(500)    [note: 'CHECK at least 10 characters']
+  outcome_passed     boolean         [note: 'academic_records.passed when the period closes']
+  updated_at         timestamptz     [not null]
+
+  indexes {
+    (academic_period_id, status) [name: 'idx_risk_alert_period_status']
+    (student_id, group_id) [name: 'idx_risk_alert_student_group']
+    (student_id, group_id, academic_period_id) [unique, name: 'uq_risk_alert_active', note: 'Partial: WHERE status IN (OPEN, ACKNOWLEDGED, IN_INTERVENTION)']
+  }
+}
+
+Table risk_interventions {
+  id           uuid             [pk, default: `gen_random_uuid()`]
+  alert_id     uuid             [not null, ref: > risk_alerts.id]
+  performed_by uuid             [not null, ref: > users.id]
+  type         InterventionType [not null]
+  performed_on date             [not null, note: 'Not in the future (checked by the API)']
+  notes        varchar(1000)    [not null, note: 'CHECK at least 10 characters']
+  created_at   timestamptz      [not null, default: `now()`]
+
+  indexes {
+    alert_id [name: 'idx_risk_intervention_alert']
+  }
+
+  Note: 'Insert-only.'
+}
+
+Table risk_models {
+  id               uuid        [pk, default: `gen_random_uuid()`]
+  version          int         [not null, unique]
+  trained_at       timestamptz [not null, default: `now()`]
+  trained_by       uuid        [not null, ref: > users.id]
+  training_periods uuid[]      [note: 'Closed periods used to fit the model']
+  feature_spec     jsonb       [not null, note: 'Mean and std of each indicator']
+  coefficients     jsonb       [not null, note: 'Intercept and one coefficient per indicator']
+  metrics          jsonb       [not null, note: 'Holdout metrics vs. baselines']
+  is_active        boolean     [not null, default: false]
+  activated_at     timestamptz
+
+  indexes {
+    is_active [unique, name: 'uq_risk_model_active', note: 'Partial: WHERE is_active']
+  }
+}
+
+Table coordinator_careers {
+  user_id     uuid        [not null, ref: > users.id, note: 'Must have the COORDINATOR role (checked by the API)']
+  career_id   uuid        [not null, ref: > careers.id]
+  assigned_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (user_id, career_id) [pk]
+    career_id [name: 'idx_coordinator_career_career']
+  }
 }
