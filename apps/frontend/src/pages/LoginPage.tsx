@@ -7,23 +7,23 @@ import Button from "@mui/material/Button";
 import Typography from "@mui/material/Typography";
 import Divider from "@mui/material/Divider";
 import Alert from "@mui/material/Alert";
-import ButtonGroup from "@mui/material/ButtonGroup";
 import CircularProgress from "@mui/material/CircularProgress";
 import SchoolIcon from "@mui/icons-material/School";
 import AdminPanelSettingsIcon from "@mui/icons-material/AdminPanelSettings";
 import PersonIcon from "@mui/icons-material/Person";
 import SchoolOutlinedIcon from "@mui/icons-material/SchoolOutlined";
+import SupervisorAccountIcon from "@mui/icons-material/SupervisorAccount";
 import { Navigate, useNavigate, Link } from "react-router-dom";
 import { useAuth } from "../store/auth.context";
 
-type RoleOption = "ADMIN" | "TEACHER" | "STUDENT";
+type RoleOption = "ADMIN" | "TEACHER" | "STUDENT" | "COORDINATOR";
 
 const rolePresets: Record<
   RoleOption,
   {
     label: string;
     icon: React.ReactNode;
-    color: "error" | "secondary" | "success";
+    color: "error" | "secondary" | "success" | "warning";
   }
 > = {
   ADMIN: {
@@ -37,6 +37,17 @@ const rolePresets: Record<
     icon: <SchoolOutlinedIcon />,
     color: "success",
   },
+  COORDINATOR: {
+    label: "Coordinador",
+    icon: <SupervisorAccountIcon />,
+    color: "warning",
+  },
+};
+
+// No E2E coordinator account exists; both modes use the seeded ISC coordinator.
+const coordinatorCredentials = {
+  email: "coord.sistemas@academicore.com",
+  password: "coord123",
 };
 
 const shouldUseE2EPrefill =
@@ -57,6 +68,7 @@ const prefillCredentials: Record<RoleOption, { email: string; password: string }
           email: "student.e2e@academicore.com",
           password: "student123",
         },
+        COORDINATOR: coordinatorCredentials,
       }
     : import.meta.env.DEV
       ? {
@@ -69,6 +81,7 @@ const prefillCredentials: Record<RoleOption, { email: string; password: string }
             email: "ana.garcia@academicore.com",
             password: "student123",
           },
+          COORDINATOR: coordinatorCredentials,
         }
       : null;
 
@@ -174,7 +187,9 @@ export default function LoginPage() {
               >
                 SELECCIONAR ROL DE DEMOSTRACIÓN
               </Typography>
-              <ButtonGroup fullWidth variant="outlined" sx={{ mb: 3 }} size="small">
+              <Box
+                sx={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 1, mb: 3 }}
+              >
                 {(
                   Object.entries(rolePresets) as [
                     RoleOption,
@@ -187,19 +202,21 @@ export default function LoginPage() {
                     variant={selectedRole === role ? "contained" : "outlined"}
                     onClick={() => handleRoleSelect(role)}
                     startIcon={preset.icon}
+                    size="small"
+                    fullWidth
                   >
                     {preset.label}
                   </Button>
                 ))}
-              </ButtonGroup>
+              </Box>
               <Typography
                 variant="caption"
                 color="text.secondary"
                 sx={{ mb: 2, display: "block" }}
               >
                 {shouldUseE2EPrefill
-                  ? "Cuentas E2E: admin123, teacher123, student123 (según el rol arriba)."
-                  : "Cuenta demo: admin123, teacher123 o student123 según el rol."}
+                  ? "Cuentas E2E: admin123, teacher123, student123 (según el rol arriba); coordinador: coord123."
+                  : "Cuenta demo: admin123, teacher123, student123 o coord123 según el rol."}
               </Typography>
             </>
           )}

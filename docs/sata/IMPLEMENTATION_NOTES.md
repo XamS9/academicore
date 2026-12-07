@@ -181,7 +181,7 @@ Base path `/api/early-warning`. Errors: `{ error }`; 400 validation, 401, 403 ou
 | Batch of enrollments per transaction | 100 |
 | Cohort | Seed 20261201 · 600 students (60 % ISC, 40 % LAE) · 6 closed periods · base score 77 |
 
-**Commands** (from `apps/backend`): `npm run sata:evaluate` (offline, no database), `npm run sata:cohort -- --confirm --open 0.5`, `npm run sata:cohort -- --confirm --clean`, `npm run sata:measure`. Demo coordinator: `coord.sistemas@academicore.com` / `coord123` (ISC). LAE has none on purpose, to show the warning of P-08.
+**Commands** (from `apps/backend`): `npm run sata:evaluate` (offline, no database), `npm run sata:cohort -- --confirm --open 0.5`, `npm run sata:cohort -- --confirm --clean`, `npm run sata:measure`, `npm run sata:demo` (demo alerts in every status through the real engine; `-- --clean` removes them). Demo coordinator: `coord.sistemas@academicore.com` / `coord123` (ISC). LAE has none on purpose, to show the warning of P-08.
 
 ## 8. Tests and results
 
