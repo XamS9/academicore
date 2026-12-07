@@ -1,3 +1,4 @@
+import { RULES_SPEC } from "./probability";
 import type { FeatureVector, IndicatorCode, Projection } from "./types";
 
 const one = (n: number) => n.toFixed(1).replace(/\.0$/, "");
@@ -8,41 +9,51 @@ function ordinal(n: number): string {
 }
 
 /**
+ * True when the value lies on the adverse side of the RULES mean, in the
+ * direction of the RULES weight. Those weights encode the domain reasoning
+ * («a heavy load is a risk»), so a trained coefficient with an unexpected sign
+ * cannot turn a favourable value into a reason. An indicator with weight 0
+ * (GW) is never a reason. Under RULES this is exactly «contribution > 0».
+ */
+function isAdverse(code: Exclude<IndicatorCode, "REQ">, v: number): boolean {
+  const beta = RULES_SPEC.coefficients[code];
+  const { mean } = RULES_SPEC.featureSpec[code];
+  return beta !== 0 && Math.sign(v - mean) === Math.sign(beta);
+}
+
+/**
  * Spanish phrase for an indicator, or null when its value is not adverse. A
- * trained coefficient can have an unexpected sign; «sin retiros» must never be
- * shown to a coordinator as a reason for risk.
+ * trained coefficient can have an unexpected sign; «sin retiros» or a light
+ * load must never be shown to a coordinator as a reason for risk.
  */
 export function factorText(
   code: Exclude<IndicatorCode, "REQ">,
   features: FeatureVector,
 ): string | null {
   const v = features[code];
-  if (v === null) return null;
+  if (v === null || !isAdverse(code, v)) return null;
   switch (code) {
     case "GW":
       return `Se ha calificado el ${one(v)} % del peso`;
     case "AVG":
       return `Promedio actual de ${one(v)}`;
     case "TREND":
-      return v < 0 ? `Notas en descenso: ${one(-v)} puntos menos por evaluación` : null;
+      return `Notas en descenso: ${one(-v)} puntos menos por evaluación`;
     case "MISS":
-      if (v < 1) return null;
       return v === 1 ? "1 entrega omitida" : `${v} entregas omitidas`;
     case "ATT":
-      return v > 1 ? `${ordinal(v)} intento en la materia` : null;
+      return `${ordinal(v)} intento en la materia`;
     case "PRE":
       return `Nota de ${one(v)} en el prerrequisito`;
     case "GPA":
       return `Promedio general de ${one(v)}`;
     case "FAILS":
-      if (v < 1) return null;
       return v === 1
         ? "1 materia reprobada pendiente"
         : `${v} materias reprobadas pendientes`;
     case "LOAD":
       return `Carga del ${Math.round(v * 100)} % de los créditos de referencia`;
     case "DROPS":
-      if (v < 1) return null;
       return v === 1 ? "1 materia retirada en el período" : `${v} materias retiradas en el período`;
   }
 }

@@ -260,6 +260,37 @@ describe("2.6 explanation", () => {
     expect(r.factors).toEqual([{ code: "NONE", contribution: 0, text: "Sin factores de riesgo relevantes" }]);
   });
 
+  it("a model with flipped signs never lists favourable continuous values as reasons", () => {
+    // Every coefficient has the opposite sign to RULES; GW (0 in RULES) gets a weight too.
+    const flipped: ActiveModel = {
+      id: "flipped",
+      intercept: 0,
+      coefficients: {
+        ...Object.fromEntries(INDICATOR_CODES.map((c) => [c, -RULES_SPEC.coefficients[c]])),
+        GW: -0.5,
+        REQ: 0.9,
+      } as ActiveModel["coefficients"],
+      featureSpec: RULES_SPEC.featureSpec,
+    };
+    // Favourable values: light load, little graded so far, good averages.
+    const good = features({ LOAD: 0.4, GW: 20, AVG: 90, GPA: 90, PRE: 90 });
+    const e = estimateProbability(good, flipped);
+    for (const code of ["LOAD", "GW", "AVG", "GPA", "PRE"] as const) {
+      expect(e.contributions[code], code).toBeGreaterThan(0);
+    }
+    const r = classify(e, projection({ REQ: null, AVG: null }), good, config);
+    expect(r.factors).toEqual([{ code: "NONE", contribution: 0, text: "Sin factores de riesgo relevantes" }]);
+
+    // Adverse values are still explained when the model weighs them as risk.
+    const bad = features({ LOAD: 0.95, AVG: 40 });
+    const model: ActiveModel = { ...flipped, coefficients: { ...flipped.coefficients, LOAD: 0.5, AVG: -0.5 } };
+    const r2 = classify(estimateProbability(bad, model), projection({ REQ: null, AVG: null }), bad, config);
+    expect(r2.factors.map((f) => f.text)).toEqual([
+      "Promedio actual de 40",
+      "Carga del 95 % de los créditos de referencia",
+    ]);
+  });
+
   it("rounds the required grade up", () => {
     const r = classify(estimateProbability(features(), null), projection({ REQ: 66.15, GW: 35 }), features(), config);
     expect(r.factors.at(-1)!.text).toBe("Necesita 67 en el 65 % restante");
