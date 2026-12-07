@@ -19,6 +19,7 @@ import { useToast } from "../../hooks/useToast";
 import { useAuth } from "../../store/auth.context";
 import { groupsService } from "../../services/groups.service";
 import { evaluationsService } from "../../services/evaluations.service";
+import { getApiErrorMessage } from "../../services/api";
 import { evaluationTypesService } from "../../services/evaluation-types.service";
 import { teachersService } from "../../services/teachers.service";
 import { GroupAutocomplete } from "../../components/ui/ScalablePickers";
@@ -151,8 +152,8 @@ export default function EvaluationsPage() {
       setDialogOpen(false);
       const data = await evaluationsService.getByGroup(selectedGroup);
       setItems(data);
-    } catch {
-      showToast("Error al guardar evaluación", "error");
+    } catch (err) {
+      showToast(getApiErrorMessage(err, "Error al guardar evaluación"), "error");
     }
   };
 

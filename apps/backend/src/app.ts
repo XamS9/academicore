@@ -34,6 +34,7 @@ import { studentSubmissionsRouter } from "./modules/student-submissions/student-
 import { uploadsRouter } from "./modules/uploads/uploads.router";
 import { syllabusRouter } from "./modules/syllabus/syllabus.router";
 import { admissionDocumentsRouter } from "./modules/admission-documents/admission-documents.router";
+import { earlyWarningRouter } from "./modules/early-warning/early-warning.router";
 
 const app = express();
 
@@ -88,6 +89,7 @@ api.use("/student-submissions", studentSubmissionsRouter);
 api.use("/uploads", uploadsRouter);
 api.use("/syllabus", syllabusRouter);
 api.use("/admission-documents", admissionDocumentsRouter);
+api.use("/early-warning", earlyWarningRouter);
 
 app.use("/api", api);
 

@@ -41,12 +41,7 @@ class UsersService {
     }
 
     const passwordHash = await bcrypt.hash(dto.password, 10);
-    const roleName =
-      dto.userType === "ADMIN"
-        ? "ADMIN"
-        : dto.userType === "TEACHER"
-          ? "TEACHER"
-          : "STUDENT";
+    const roleName = dto.userType;
 
     return prisma.$transaction(async (tx) => {
       const academicStatus =
@@ -109,7 +104,19 @@ class UsersService {
   }
 
   async update(id: string, dto: UpdateUserDto) {
-    await this.findById(id);
+    const user = await this.findById(id);
+    // Changing the type does not change the role, so the user would keep (or never get)
+    // access to the alerts of their careers.
+    if (
+      dto.userType !== undefined &&
+      dto.userType !== user.userType &&
+      (dto.userType === "COORDINATOR" || user.userType === "COORDINATOR")
+    ) {
+      throw new HttpError(
+        400,
+        "No se puede convertir un usuario en coordinador ni quitarle ese tipo. Cree otra cuenta.",
+      );
+    }
     return prisma.user.update({
       where: { id },
       data: dto,

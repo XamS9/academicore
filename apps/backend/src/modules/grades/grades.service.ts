@@ -1,4 +1,6 @@
 import { prisma } from "../../shared/prisma.client";
+import { HttpError } from "../../shared/http-error";
+import { earlyWarningService } from "../early-warning/early-warning.service";
 import { notificationsService } from "../notifications/notifications.service";
 import { certificationsService } from "../certifications/certifications.service";
 import { UpsertGradeDto } from "./grades.dto";
@@ -22,8 +24,60 @@ export class GradesService {
     });
   }
 
+  /** Rejects scores above the evaluation's maximum. Returns the group of each evaluation. */
+  private async validateScores(grades: UpsertGradeDto[]): Promise<Map<string, string>> {
+    const evaluations = await prisma.evaluation.findMany({
+      where: { id: { in: [...new Set(grades.map((g) => g.evaluationId))] } },
+      select: { id: true, name: true, maxScore: true, groupId: true },
+    });
+    const byId = new Map(evaluations.map((e) => [e.id, e]));
+    for (const g of grades) {
+      const evaluation = byId.get(g.evaluationId);
+      if (!evaluation) throw new HttpError(404, "Evaluación no encontrada");
+      if (g.score > Number(evaluation.maxScore)) {
+        throw new HttpError(
+          400,
+          `La calificación ${g.score} supera la puntuación máxima de ${evaluation.name} (${Number(evaluation.maxScore)})`,
+        );
+      }
+    }
+    return new Map(evaluations.map((e) => [e.id, e.groupId]));
+  }
+
+  /**
+   * «Guardar Todo» sends every grade of the group again. An unchanged one keeps its
+   * gradedAt: SATA needs to know when each grade was really published.
+   */
+  private async unchangedGrades(grades: UpsertGradeDto[]): Promise<Set<string>> {
+    const existing = await prisma.grade.findMany({
+      where: {
+        evaluationId: { in: [...new Set(grades.map((g) => g.evaluationId))] },
+        studentId: { in: [...new Set(grades.map((g) => g.studentId))] },
+      },
+      select: { evaluationId: true, studentId: true, score: true },
+    });
+    const scores = new Map(
+      existing.map((g) => [`${g.evaluationId}:${g.studentId}`, Number(g.score)]),
+    );
+    return new Set(
+      grades
+        .map((g) => ({ key: `${g.evaluationId}:${g.studentId}`, score: g.score }))
+        .filter((g) => scores.get(g.key) === g.score)
+        .map((g) => g.key),
+    );
+  }
+
+  /** CE1 «calificación registrada», once the grades are committed. */
+  private notifyRisk(grades: UpsertGradeDto[], groupOf: Map<string, string>): void {
+    earlyWarningService.gradeRegistered(
+      grades.map((g) => ({ studentId: g.studentId, groupId: groupOf.get(g.evaluationId)! })),
+    );
+  }
+
   async upsert(dto: UpsertGradeDto, gradedBy: string) {
-    return prisma.grade.upsert({
+    const groupOf = await this.validateScores([dto]);
+    const unchanged = await this.unchangedGrades([dto]);
+    const grade = await prisma.grade.upsert({
       where: {
         evaluationId_studentId: {
           evaluationId: dto.evaluationId,
@@ -34,13 +88,17 @@ export class GradesService {
       update: {
         score: dto.score,
         gradedBy,
-        gradedAt: new Date(),
+        ...(unchanged.size === 0 && { gradedAt: new Date() }),
         updatedAt: new Date(),
       },
     });
+    this.notifyRisk([dto], groupOf);
+    return grade;
   }
 
   async bulkUpsert(grades: UpsertGradeDto[], gradedBy: string) {
+    const groupOf = await this.validateScores(grades);
+    const unchanged = await this.unchangedGrades(grades);
     const results = await prisma.$transaction(
       grades.map((dto) =>
         prisma.grade.upsert({
@@ -54,12 +112,15 @@ export class GradesService {
           update: {
             score: dto.score,
             gradedBy,
-            gradedAt: new Date(),
+            ...(!unchanged.has(`${dto.evaluationId}:${dto.studentId}`) && {
+              gradedAt: new Date(),
+            }),
             updatedAt: new Date(),
           },
         }),
       ),
     );
+    this.notifyRisk(grades, groupOf);
 
     // Notify students
     const studentIds = [...new Set(grades.map((g) => g.studentId))];

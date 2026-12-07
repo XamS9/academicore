@@ -19,6 +19,7 @@ enum UserType {
   STUDENT
   TEACHER
   ADMIN
+  COORDINATOR
 }
 
 enum AcademicStatus {
@@ -81,6 +82,7 @@ enum NotificationType {
   PAYMENT_DUE
   PAYMENT_CONFIRMED
   GENERAL
+  RISK_ALERT
 }
 
 enum FeeStatus {
@@ -126,6 +128,35 @@ enum AdmissionDocumentType {
   HIGH_SCHOOL_DIPLOMA
   PHOTO
   MEDICAL_CERT
+  OTHER
+}
+
+enum RiskLevel {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum RiskMethod {
+  RULES
+  MODEL
+}
+
+enum RiskAlertStatus {
+  OPEN
+  ACKNOWLEDGED
+  IN_INTERVENTION
+  RESOLVED
+  DISMISSED
+  EXPIRED
+}
+
+enum InterventionType {
+  MEETING
+  TUTORING
+  MESSAGE
+  LOAD_ADJUSTMENT
+  REFERRAL
   OTHER
 }
 
@@ -182,6 +213,11 @@ model User {
   announcements   Announcement[]
   docsReviewed    AdmissionDocument[] @relation("AdmissionDocsReviewed")
 
+  riskModelsTrained  RiskModel[]
+  riskAlertsAssigned RiskAlert[]
+  riskInterventions  RiskIntervention[]
+  coordinatorCareers CoordinatorCareer[]
+
   @@map("users")
 }
 
@@ -210,6 +246,8 @@ model Student {
   submissions          StudentSubmission[]
   admissionDocuments   AdmissionDocument[]
   tuitionGroupRequests TuitionGroupRequest[]
+  riskAssessments      RiskAssessment[]
+  riskAlerts           RiskAlert[]
 
   @@map("students")
 }
@@ -284,6 +322,7 @@ model Career {
   careerSubjects        CareerSubject[]
   certifications        Certification[]
   certificationCriteria CertificationCriteria[]
+  coordinators          CoordinatorCareer[]
 
   @@map("careers")
 }
@@ -372,6 +411,8 @@ model AcademicPeriod {
   studentFees          StudentFee[]
   calendarEvents       CalendarEvent[]
   tuitionGroupRequests TuitionGroupRequest[]
+  riskAssessments      RiskAssessment[]
+  riskAlerts           RiskAlert[]
 
   @@map("academic_periods")
 }
@@ -422,6 +463,8 @@ model Group {
   topics               Topic[]
   topicProgress        GroupTopicProgress[]
   tuitionGroupRequests TuitionGroupRequest[]
+  riskAssessments      RiskAssessment[]
+  riskAlerts           RiskAlert[]
 
   @@unique([subjectId, academicPeriodId, groupCode])
   @@map("groups")
@@ -720,6 +763,12 @@ model SystemSettings {
   /** Mínimo de estudiantes inscritos para considerar el grupo «abierto». 0 = no aplica. Tras cerrar inscripciones, grupos por debajo permiten solicitar tutoría. */
   minStudentsToOpenGroup   Int      @default(0) @map("min_students_to_open_group") @db.SmallInt
   maxCreditsPerSubject     Int      @default(24) @map("max_credits_per_subject") @db.SmallInt
+  /// SATA: habilita la evaluación de riesgo. Se activa de forma explícita tras instalar.
+  riskEnabled              Boolean  @default(false) @map("risk_enabled")
+  riskMinGradedWeightPct   Decimal  @default(20) @map("risk_min_graded_weight_pct") @db.Decimal(5, 2)
+  riskMediumThreshold      Decimal  @default(0.35) @map("risk_medium_threshold") @db.Decimal(5, 4)
+  riskHighThreshold        Decimal  @default(0.60) @map("risk_high_threshold") @db.Decimal(5, 4)
+  riskMaxCreditsReference  Int      @default(30) @map("risk_max_credits_reference") @db.SmallInt
   signatureImage1          String?  @map("signature_image_1") @db.Text
   signatureName1           String?  @map("signature_name_1") @db.VarChar(200)
   signatureTitle1          String?  @map("signature_title_1") @db.VarChar(200)
@@ -965,4 +1014,122 @@ model AdmissionDocument {
   @@index([studentId], name: "idx_admission_docs_student")
   @@index([status], name: "idx_admission_docs_status")
   @@map("admission_documents")
+}
+
+// ─────────────────────────────────────────────
+// 35–39. SATA — Sistema de Alerta Temprana Académica
+//
+// Partial unique indexes live in the add_early_warning migration (raw SQL):
+//   risk_assessments: one is_latest row per (student, group)
+//   risk_alerts:      one active alert per (student, group, period)
+//   risk_models:      at most one active model
+// ─────────────────────────────────────────────
+
+/// Insert-only; only is_latest changes after the insert.
+model RiskAssessment {
+  id                   String     @id @default(uuid()) @db.Uuid
+  studentId            String     @map("student_id") @db.Uuid
+  groupId              String     @map("group_id") @db.Uuid
+  academicPeriodId     String     @map("academic_period_id") @db.Uuid
+  modelId              String?    @map("model_id") @db.Uuid
+  computedAt           DateTime   @default(now()) @map("computed_at") @db.Timestamptz(6)
+  gradedWeightPct      Decimal    @map("graded_weight_pct") @db.Decimal(5, 2)
+  currentAvg           Decimal?   @map("current_avg") @db.Decimal(5, 2)
+  requiredAvgRemaining Decimal?   @map("required_avg_remaining") @db.Decimal(7, 2)
+  projectedGrade       Decimal?   @map("projected_grade") @db.Decimal(5, 2)
+  probability          Decimal    @db.Decimal(5, 4)
+  level                RiskLevel
+  method               RiskMethod
+  sufficientEvidence   Boolean    @map("sufficient_evidence")
+  features             Json       @db.JsonB
+  factors              Json       @db.JsonB
+  isLatest             Boolean    @default(true) @map("is_latest")
+
+  student        Student        @relation(fields: [studentId], references: [id])
+  group          Group          @relation(fields: [groupId], references: [id])
+  academicPeriod AcademicPeriod @relation(fields: [academicPeriodId], references: [id])
+  model          RiskModel?     @relation(fields: [modelId], references: [id])
+  alerts         RiskAlert[]
+
+  @@index([groupId, isLatest], map: "idx_risk_assessment_group_latest")
+  @@index([studentId, academicPeriodId], map: "idx_risk_assessment_student_period")
+  @@index([studentId, groupId, computedAt], map: "idx_risk_assessment_history")
+  @@map("risk_assessments")
+}
+
+model RiskAlert {
+  id               String          @id @default(uuid()) @db.Uuid
+  studentId        String          @map("student_id") @db.Uuid
+  /// Nullable for a future per-student alert; always set in this version.
+  groupId          String?         @map("group_id") @db.Uuid
+  academicPeriodId String          @map("academic_period_id") @db.Uuid
+  lastAssessmentId String          @map("last_assessment_id") @db.Uuid
+  level            RiskLevel
+  status           RiskAlertStatus @default(OPEN)
+  openedAt         DateTime        @default(now()) @map("opened_at") @db.Timestamptz(6)
+  assignedTo       String?         @map("assigned_to") @db.Uuid
+  resolvedAt       DateTime?       @map("resolved_at") @db.Timestamptz(6)
+  resolutionNote   String?         @map("resolution_note") @db.VarChar(500)
+  outcomePassed    Boolean?        @map("outcome_passed")
+  updatedAt        DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  student        Student            @relation(fields: [studentId], references: [id])
+  group          Group?             @relation(fields: [groupId], references: [id])
+  academicPeriod AcademicPeriod     @relation(fields: [academicPeriodId], references: [id])
+  lastAssessment RiskAssessment     @relation(fields: [lastAssessmentId], references: [id])
+  assignee       User?              @relation(fields: [assignedTo], references: [id])
+  interventions  RiskIntervention[]
+
+  @@index([academicPeriodId, status], map: "idx_risk_alert_period_status")
+  @@index([studentId, groupId], map: "idx_risk_alert_student_group")
+  @@map("risk_alerts")
+}
+
+/// Insert-only.
+model RiskIntervention {
+  id          String           @id @default(uuid()) @db.Uuid
+  alertId     String           @map("alert_id") @db.Uuid
+  performedBy String           @map("performed_by") @db.Uuid
+  type        InterventionType
+  performedOn DateTime         @map("performed_on") @db.Date
+  notes       String           @db.VarChar(1000)
+  createdAt   DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  alert     RiskAlert @relation(fields: [alertId], references: [id])
+  performer User      @relation(fields: [performedBy], references: [id])
+
+  @@index([alertId], map: "idx_risk_intervention_alert")
+  @@map("risk_interventions")
+}
+
+model RiskModel {
+  id              String    @id @default(uuid()) @db.Uuid
+  version         Int       @unique
+  trainedAt       DateTime  @default(now()) @map("trained_at") @db.Timestamptz(6)
+  trainedBy       String    @map("trained_by") @db.Uuid
+  trainingPeriods String[]  @map("training_periods") @db.Uuid
+  featureSpec     Json      @map("feature_spec") @db.JsonB
+  coefficients    Json      @db.JsonB
+  metrics         Json      @db.JsonB
+  isActive        Boolean   @default(false) @map("is_active")
+  activatedAt     DateTime? @map("activated_at") @db.Timestamptz(6)
+
+  trainer     User             @relation(fields: [trainedBy], references: [id])
+  assessments RiskAssessment[]
+
+  @@map("risk_models")
+}
+
+/// The user must have the COORDINATOR role (validated by the service).
+model CoordinatorCareer {
+  userId     String   @map("user_id") @db.Uuid
+  careerId   String   @map("career_id") @db.Uuid
+  assignedAt DateTime @default(now()) @map("assigned_at") @db.Timestamptz(6)
+
+  user   User   @relation(fields: [userId], references: [id])
+  career Career @relation(fields: [careerId], references: [id])
+
+  @@id([userId, careerId])
+  @@index([careerId], map: "idx_coordinator_career_career")
+  @@map("coordinator_careers")
 }

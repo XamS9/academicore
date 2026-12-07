@@ -14,6 +14,7 @@ import CircularProgress from "@mui/material/CircularProgress";
 import Snackbar from "@mui/material/Snackbar";
 import Alert from "@mui/material/Alert";
 import SaveIcon from "@mui/icons-material/Save";
+import { getApiErrorMessage } from "../../../services/api";
 import { useToast } from "../../../hooks/useToast";
 import { evaluationsService } from "../../../services/evaluations.service";
 import { gradesService } from "../../../services/grades.service";
@@ -105,8 +106,8 @@ export default function GroupGradesPanel({ groupId }: Props) {
         });
       await gradesService.bulkUpsert(gradesToSave);
       showToast("Calificaciones guardadas");
-    } catch {
-      showToast("Error al guardar calificaciones", "error");
+    } catch (err) {
+      showToast(getApiErrorMessage(err, "Error al guardar calificaciones"), "error");
     } finally {
       setSaving(false);
     }

@@ -12,6 +12,9 @@ export const CreateUserDto = z.discriminatedUnion("userType", [
     userType: z.literal("ADMIN"),
   }),
   BaseUserFields.extend({
+    userType: z.literal("COORDINATOR"),
+  }),
+  BaseUserFields.extend({
     userType: z.literal("TEACHER"),
     employeeCode: z.string().min(1).max(50).optional(),
     department: z.string().max(150).optional().nullable(),
@@ -39,6 +42,6 @@ export const UpdateUserDto = z.object({
   firstName: z.string().min(1).max(100).optional(),
   lastName: z.string().min(1).max(100).optional(),
   email: z.string().email().optional(),
-  userType: z.enum(["STUDENT", "TEACHER", "ADMIN"]).optional(),
+  userType: z.enum(["STUDENT", "TEACHER", "ADMIN", "COORDINATOR"]).optional(),
 });
 export type UpdateUserDto = z.infer<typeof UpdateUserDto>;

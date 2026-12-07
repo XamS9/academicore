@@ -35,6 +35,7 @@ const NOTIFICATION_LINKS: Record<string, string> = {
   ANNOUNCEMENT: "/anuncios",
   PAYMENT_DUE: "/mis-pagos",
   PAYMENT_CONFIRMED: "/mis-pagos",
+  RISK_ALERT: "/alertas-riesgo",
 };
 
 const TYPE_LABELS: Record<string, { label: string; color: "primary" | "success" | "warning" | "error" | "default" }> = {
@@ -45,6 +46,7 @@ const TYPE_LABELS: Record<string, { label: string; color: "primary" | "success" 
   PAYMENT_DUE: { label: "Pago", color: "warning" },
   PAYMENT_CONFIRMED: { label: "Pago", color: "success" },
   GENERAL: { label: "General", color: "default" },
+  RISK_ALERT: { label: "Riesgo", color: "error" },
 };
 
 export default function NotificationBell() {
@@ -106,6 +108,14 @@ export default function NotificationBell() {
       } catch {
         // fall back to the plain page
       }
+    }
+
+    // The teacher is sent to the group (P-01) and the coordinator to the alert (P-03).
+    if (n.type === "RISK_ALERT" && n.relatedEntityId) {
+      link =
+        n.relatedEntity === "group"
+          ? `/mis-grupos/${n.relatedEntityId}?tab=riesgo`
+          : `/alertas-riesgo/${n.relatedEntityId}`;
     }
 
     if (link) {

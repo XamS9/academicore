@@ -11,6 +11,7 @@
 "use strict";
 
 const path = require("path");
+const { pathToFileURL } = require("url");
 const fs = require("fs");
 const http = require("http");
 const puppeteer = require("puppeteer");
@@ -25,6 +26,9 @@ const CREDENTIALS = {
   ADMIN:   { email: "admin@academicore.com",       password: "admin123" },
   TEACHER: { email: "prof.garcia@academicore.com", password: "teacher123" },
   STUDENT: { email: "ana.garcia@academicore.com",  password: "student123" },
+  // The seed opens no alerts. For a manual with real ones, load the synthetic cohort first:
+  // npm run sata:cohort --workspace=apps/backend -- --confirm --open 0.5, and reevaluate «SIN Actual».
+  COORDINATOR: { email: "coord.sistemas@academicore.com", password: "coord123" },
 };
 
 // Helper used inside `extras.setup` closures
@@ -547,7 +551,7 @@ const PAGES = {
     {
       route: "/configuracion",
       label: "Configuración del Sistema",
-      desc: "Parámetros globales en pestañas: Académico (aprobatoria, máximo de materias, máx. créditos por materia, peso de evaluaciones, riesgo), Finanzas (costo por crédito, inscripción, mínimo de estudiantes por grupo, ciclos por año), Certificados (firmas en PDF) y Admisión (crear o editar motivos estándar de rechazo de documentos de inscripción: texto, código opcional, orden y activo). Los tres primeros bloques se guardan con un solo botón «Guardar»; en Admisión cada motivo se guarda al confirmar en el diálogo.",
+      desc: "Parámetros globales en pestañas: Académico (aprobatoria, máximo de materias, máx. créditos por materia, peso de evaluaciones, riesgo), Finanzas (costo por crédito, inscripción, mínimo de estudiantes por grupo, ciclos por año), Certificados (firmas en PDF) Alerta temprana (parámetros de riesgo y reevaluación del período) y Admisión (crear o editar motivos estándar de rechazo de documentos de inscripción: texto, código opcional, orden y activo). Se guardan con un solo botón «Guardar»; en Admisión cada motivo se guarda al confirmar en el diálogo.",
       extras: [
         {
           label: "Tab: Admisión",
@@ -555,6 +559,39 @@ const PAGES = {
           setup: async (page) => {
             await clickTabByLabel(page, "Admisión");
             await delay(600);
+          },
+        },
+        {
+          label: "Tab: Alerta temprana",
+          desc: "Activa la alerta temprana y define la evidencia mínima, los umbrales de riesgo MEDIO y ALTO y los créditos de referencia. «Reevaluar período» vuelve a estimar el riesgo de las materias inscritas después de cambiar los parámetros o el modelo: pide confirmación con el número de inscripciones, muestra el avance y termina con un resumen de cambios de nivel y alertas.",
+          setup: async (page) => {
+            await clickTabByLabel(page, "Alerta temprana");
+            await delay(800);
+          },
+        },
+      ],
+    },
+    {
+      route: "/alertas-riesgo",
+      label: "Alertas de riesgo",
+      desc: "Consulta de todas las alertas de riesgo académico. El administrador las ve en modo de solo lectura; las atiende el coordinador de la carrera del estudiante.",
+    },
+    {
+      route: "/alertas-riesgo/modelo",
+      label: "Modelo predictivo",
+      desc: "Entrena versiones del modelo con períodos cerrados y las compara con las reglas fijas en un período de prueba posterior. «Activar modelo» solo se habilita si la versión supera a las reglas y trata de forma similar a las carreras; si no, se muestra el motivo. Sin modelo activo el riesgo se estima con las reglas.",
+    },
+    {
+      route: "/coordinadores",
+      label: "Coordinadores por carrera",
+      desc: "Define qué carreras atiende cada coordinador. Un coordinador solo ve las alertas de sus carreras. Avisa de las carreras sin coordinador. Los usuarios con rol Coordinador académico se crean en Usuarios.",
+      extras: [
+        {
+          label: "Diálogo: Asignar carreras",
+          desc: "Agrega o quita carreras al coordinador. El cambio se aplica de inmediato.",
+          setup: async (page) => {
+            await clickButtonByText(page, "Asignar carreras");
+            await delay(800);
           },
         },
       ],
@@ -676,7 +713,7 @@ const PAGES = {
       // Navigate to /mis-grupos and click the first row to reach the detail page.
       route: "/mis-grupos",
       label: "Detalle de Grupo",
-      desc: "Página central de gestión de un grupo con pestañas: Evaluaciones, Calificaciones, Contenido (materiales semana a semana) y Temario (seguimiento del plan de curso de la materia: marcar temas del temario como vistos, con semana y fecha). El encabezado muestra materia, código de grupo, período y número de estudiantes.",
+      desc: "Página central de gestión de un grupo con pestañas: Evaluaciones, Calificaciones, Contenido (materiales semana a semana), Temario (seguimiento del plan de curso de la materia: marcar temas del temario como vistos, con semana y fecha) y Riesgo (riesgo de reprobar de cada estudiante). El encabezado muestra materia, código de grupo, período y número de estudiantes.",
       setup: async (page) => {
         await page.evaluate(() => {
           const row = document.querySelector("tbody tr");
@@ -771,6 +808,19 @@ const PAGES = {
           },
         },
         {
+          label: "Tab: Riesgo",
+          desc: "Muestra el riesgo de reprobar la materia de cada estudiante: nivel (ALTO, MEDIO, BAJO o sin evidencia), probabilidad, peso calificado, promedio, nota que necesita en lo que falta, nota proyectada y los factores que lo explican. Se actualiza al guardar calificaciones. Es solo de consulta: las alertas las atiende el coordinador de la carrera.",
+          setup: async (page) => {
+            await page.evaluate(() => {
+              const row = document.querySelector("tbody tr");
+              if (row) row.click();
+            });
+            await delay(1500);
+            await clickTabByLabel(page, "Riesgo");
+            await delay(1000);
+          },
+        },
+        {
           label: "Formulario: Nuevo Tema",
           desc: "Diálogo para crear un tema con título, descripción y número de orden, accesible desde la pestaña Contenido.",
           setup: async (page) => {
@@ -812,6 +862,39 @@ const PAGES = {
     },
   ],
 
+  COORDINATOR: [
+    {
+      route: "/alertas-riesgo",
+      label: "Alertas de riesgo académico",
+      desc: "Bandeja del coordinador: materias que un estudiante de sus carreras va camino de reprobar, primero las de mayor nivel y probabilidad. Se filtra por matrícula o nombre, carrera, período, nivel y estado; los filtros se recuerdan.",
+      extras: [
+        {
+          label: "Detalle de la alerta",
+          desc: "Explica la alerta: probabilidad, nota requerida, nota proyectada, factores con su peso, los 11 indicadores y la trayectoria. Desde aquí el coordinador se asigna la alerta, registra intervenciones, la resuelve o la descarta. Los botones que el estado no permite aparecen deshabilitados con su motivo.",
+          setup: async (page) => {
+            await page.evaluate(() => {
+              const row = document.querySelector("tbody tr");
+              if (row) row.click();
+            });
+            await delay(1800);
+          },
+        },
+        {
+          label: "Diálogo: Registrar intervención",
+          desc: "Registra una reunión, tutoría, mensaje, ajuste de carga o referimiento con su fecha y notas. La alerta pasa a «En intervención».",
+          setup: async (page) => {
+            await page.evaluate(() => {
+              const row = document.querySelector("tbody tr");
+              if (row) row.click();
+            });
+            await delay(1800);
+            await clickButtonByText(page, "Registrar intervención");
+            await delay(800);
+          },
+        },
+      ],
+    },
+  ],
   STUDENT: [
     {
       route: "/dashboard",
@@ -1055,7 +1138,7 @@ async function injectAuthAndNavigate(page, tokens, route) {
 // Only expand sidebar sections that are currently collapsed
 async function expandAllSidebarSections(page, role = "ADMIN") {
   const labelsByRole = {
-    ADMIN:   ["Gestión Académica", "Enseñanza", "Sistema"],
+    ADMIN:   ["Gestión Académica", "Enseñanza", "Alerta Temprana", "Sistema"],
     STUDENT: ["Académico", "Mi Trayectoria"],
   };
   const labels = labelsByRole[role] ?? [];
@@ -1266,7 +1349,7 @@ async function captureRolePages(browser, role, credentials, pages) {
 
 // ─── HTML builder ─────────────────────────────────────────────────────────────
 
-function buildHtmlDocument({ adminPages, teacherPages, studentPages, verifyPage, registerPage }) {
+function buildHtmlDocument({ adminPages, teacherPages, coordinatorPages, studentPages, verifyPage, registerPage }) {
   const date = new Date().toLocaleDateString("es-MX", {
     year: "numeric", month: "long", day: "numeric",
   });
@@ -1384,7 +1467,7 @@ function buildHtmlDocument({ adminPages, teacherPages, studentPages, verifyPage,
     /* TOC */
     .toc { page-break-after: always; padding: 40px 48px; }
     .toc > h2 { font-size: 28px; font-weight: 700; margin-bottom: 32px; padding-bottom: 12px; border-bottom: 3px solid #e2e8f0; }
-    .toc-roles { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 32px; }
+    .toc-roles { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; }
     .toc-role-header { font-size: 15px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 10px; }
     .toc-role ol { padding-left: 18px; }
     .toc-role li { margin-bottom: 5px; font-size: 12px; }
@@ -1441,6 +1524,7 @@ function buildHtmlDocument({ adminPages, teacherPages, studentPages, verifyPage,
     <div class="toc-roles">
       ${tocSection("ADMIN",   "Administrador", "#ef4444", adminPages)}
       ${tocSection("TEACHER", "Docente",       "#8b5cf6", teacherPages)}
+      ${tocSection("COORDINATOR", "Coordinador", "#3b82f6", coordinatorPages)}
       ${tocSection("STUDENT", "Estudiante",    "#22c55e", studentPages)}
     </div>
     <div style="margin-top:28px;padding-top:22px;border-top:2px solid #e2e8f0;">
@@ -1454,6 +1538,7 @@ function buildHtmlDocument({ adminPages, teacherPages, studentPages, verifyPage,
 
   ${roleSection("ADMIN",   "Administrador", "linear-gradient(135deg,#ef4444 0%,#b91c1c 100%)", adminPages)}
   ${roleSection("TEACHER", "Docente",       "linear-gradient(135deg,#8b5cf6 0%,#6d28d9 100%)", teacherPages)}
+  ${roleSection("COORDINATOR", "Coordinador académico", "linear-gradient(135deg,#3b82f6 0%,#1d4ed8 100%)", coordinatorPages)}
   ${roleSection("STUDENT", "Estudiante",    "linear-gradient(135deg,#22c55e 0%,#15803d 100%)", studentPages)}
   ${publicSection}
 
@@ -1463,7 +1548,7 @@ function buildHtmlDocument({ adminPages, teacherPages, studentPages, verifyPage,
 
 // ─── PDF ──────────────────────────────────────────────────────────────────────
 
-async function generatePdf(htmlContent, outputPath) {
+async function generatePdf(htmlPath, outputPath) {
   console.log("\nRendering PDF…");
   const browser = await puppeteer.launch({
     headless: true,
@@ -1471,13 +1556,16 @@ async function generatePdf(htmlContent, outputPath) {
   });
   try {
     const page = await browser.newPage();
-    await page.setContent(htmlContent, { waitUntil: "networkidle0" });
+    // Loaded from disk: with a large database the HTML exceeds 50 MB and setContent never ends.
+    const timeout = 180000;
+    await page.goto(pathToFileURL(htmlPath).href, { waitUntil: "load", timeout });
     await page.evaluate(() =>
       Promise.all(Array.from(document.images).map((img) =>
         img.complete ? Promise.resolve() : new Promise((r) => { img.onload = r; img.onerror = r; })
       ))
     );
     await page.pdf({
+      timeout,
       path: outputPath,
       format: "A4",
       landscape: true,
@@ -1508,6 +1596,7 @@ async function main() {
   try {
     const adminPages   = await captureRolePages(browser, "ADMIN",   CREDENTIALS.ADMIN,   PAGES.ADMIN);
     const teacherPages = await captureRolePages(browser, "TEACHER", CREDENTIALS.TEACHER, PAGES.TEACHER);
+    const coordinatorPages = await captureRolePages(browser, "COORDINATOR", CREDENTIALS.COORDINATOR, PAGES.COORDINATOR);
     const studentPages = await captureRolePages(browser, "STUDENT", CREDENTIALS.STUDENT, PAGES.STUDENT);
 
     // Public pages (no auth)
@@ -1522,7 +1611,7 @@ async function main() {
     );
     console.log(`  → ${verifyPage.error ? "✗ " + verifyPage.error : "✓"}`);
 
-    const allPages = [...adminPages, ...teacherPages, ...studentPages];
+    const allPages = [...adminPages, ...teacherPages, ...coordinatorPages, ...studentPages];
     const allExtras = allPages.flatMap((p) => p.extras || []);
     const failed =
       [...allPages, ...allExtras].filter((p) => p.error).length +
@@ -1534,6 +1623,7 @@ async function main() {
     const htmlContent = buildHtmlDocument({
       adminPages,
       teacherPages,
+      coordinatorPages,
       studentPages,
       verifyPage,
       registerPage,
@@ -1544,7 +1634,7 @@ async function main() {
     console.log(`HTML → ${htmlPath}`);
 
     const pdfPath = path.join(outDir, "user-manual.pdf");
-    await generatePdf(htmlContent, pdfPath);
+    await generatePdf(htmlPath, pdfPath);
     console.log(`PDF  → ${pdfPath}`);
 
     console.log("\nDone!");

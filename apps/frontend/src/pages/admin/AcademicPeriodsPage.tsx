@@ -87,6 +87,13 @@ const statusColor: Record<PeriodStatus, "info" | "warning" | "default"> = {
   CLOSED: "default",
 };
 
+/** Process 6.0: the close expires the period's active risk alerts (null if that step failed). */
+function expiredAlertsText(expired: number | null): string {
+  if (expired === null) return "No se pudieron vencer las alertas de riesgo del período.";
+  if (!expired) return "Ninguna alerta de riesgo activa.";
+  return expired === 1 ? "1 alerta de riesgo vencida." : `${expired} alertas de riesgo vencidas.`;
+}
+
 const formatDate = (dateStr: string) => {
   if (!dateStr) return "—";
   return new Date(dateStr).toLocaleDateString("es-ES", {
@@ -242,8 +249,8 @@ export default function AcademicPeriodsPage() {
     if (!drawerPeriod) return;
     setClosing(true);
     try {
-      await academicPeriodsService.closePeriod(drawerPeriod.id, forceClose);
-      showToast(`Período "${drawerPeriod.name}" cerrado exitosamente`);
+      const { expiredAlerts } = await academicPeriodsService.closePeriod(drawerPeriod.id, forceClose);
+      showToast(`Período "${drawerPeriod.name}" cerrado exitosamente. ${expiredAlertsText(expiredAlerts)}`);
       setCloseDialogOpen(false);
       setDrawerOpen(false);
       load();

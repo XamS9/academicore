@@ -172,3 +172,14 @@ Este documento lista todos los procesos de negocio que maneja el sistema, organi
 9.3 Consulta de tendencia de promedio general por periodo
 9.4 Consulta de estudiantes en riesgo academico
 9.5 Resumen ejecutivo para dashboard administrativo
+
+### 10. Alerta Temprana Academica (SATA)
+
+10.1 Evaluacion del riesgo de reprobar cada materia al registrar una calificacion
+10.2 Reevaluacion de un periodo completo o de una carrera
+10.3 Apertura, reapertura, resolucion y vencimiento de alertas
+10.4 Aviso al docente del grupo y a los coordinadores de la carrera
+10.5 Registro de intervenciones del coordinador
+10.6 Consulta del riesgo del grupo (docente) y bandeja de alertas (coordinador)
+10.7 Entrenamiento, validacion y activacion del modelo predictivo
+10.8 Parametros de riesgo y asignacion de coordinadores a carreras

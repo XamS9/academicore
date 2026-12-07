@@ -14,6 +14,7 @@ const roleLabels: Record<string, string> = {
   ADMIN: "Admin",
   TEACHER: "Profesor",
   STUDENT: "Estudiante",
+  COORDINATOR: "Coordinador",
 };
 
 const roleColors: Record<
@@ -23,6 +24,7 @@ const roleColors: Record<
   ADMIN: "error",
   TEACHER: "secondary",
   STUDENT: "success",
+  COORDINATOR: "info",
 };
 
 interface TopBarProps {

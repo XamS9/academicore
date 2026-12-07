@@ -12,6 +12,9 @@ import Avatar from "@mui/material/Avatar";
 import Box from "@mui/material/Box";
 
 // Icons
+import NotificationsActiveIcon from "@mui/icons-material/NotificationsActive";
+import InsightsIcon from "@mui/icons-material/Insights";
+import SupervisorAccountIcon from "@mui/icons-material/SupervisorAccount";
 import DashboardIcon from "@mui/icons-material/Dashboard";
 import PeopleIcon from "@mui/icons-material/People";
 import SchoolIcon from "@mui/icons-material/School";
@@ -46,6 +49,7 @@ import PersonAddIcon from "@mui/icons-material/PersonAdd";
 
 import { NavLink, useLocation } from "react-router-dom";
 import { useAuth } from "../../store/auth.context";
+import type { UserType } from "../../types";
 import { useStudentNav } from "../../store/student-nav.context";
 
 const DRAWER_WIDTH = 260;
@@ -69,7 +73,7 @@ function isSection(entry: NavEntry): entry is NavSection {
   return "items" in entry;
 }
 
-type Role = "ADMIN" | "TEACHER" | "STUDENT";
+type Role = UserType;
 
 const navByRole: Record<Role, NavEntry[]> = {
   ADMIN: [
@@ -113,6 +117,28 @@ const navByRole: Record<Role, NavEntry[]> = {
       ],
     },
     {
+      key: "risk",
+      label: "Alerta Temprana",
+      icon: <NotificationsActiveIcon />,
+      items: [
+        {
+          label: "Alertas de riesgo",
+          path: "/alertas-riesgo",
+          icon: <NotificationsActiveIcon />,
+        },
+        {
+          label: "Modelo predictivo",
+          path: "/alertas-riesgo/modelo",
+          icon: <InsightsIcon />,
+        },
+        {
+          label: "Coordinadores",
+          path: "/coordinadores",
+          icon: <SupervisorAccountIcon />,
+        },
+      ],
+    },
+    {
       key: "system",
       label: "Sistema",
       icon: <AdminPanelSettingsIcon />,
@@ -143,6 +169,14 @@ const navByRole: Record<Role, NavEntry[]> = {
   TEACHER: [
     { label: "Dashboard", path: "/dashboard", icon: <DashboardIcon /> },
     { label: "Mis Grupos", path: "/mis-grupos", icon: <GroupsIcon /> },
+    { label: "Anuncios", path: "/anuncios", icon: <CampaignIcon /> },
+  ],
+  COORDINATOR: [
+    {
+      label: "Alertas de riesgo",
+      path: "/alertas-riesgo",
+      icon: <NotificationsActiveIcon />,
+    },
     { label: "Anuncios", path: "/anuncios", icon: <CampaignIcon /> },
   ],
   STUDENT: [
@@ -326,9 +360,16 @@ export default function Sidebar({ mobileOpen, onMobileClose }: SidebarProps) {
     setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
-  const isPathActive = (path: string) =>
+  const matchesPath = (path: string) =>
     location.pathname === path ||
     (path !== "/dashboard" && location.pathname.startsWith(path));
+  const navPaths = visibleEntries.flatMap((entry) =>
+    isSection(entry) ? entry.items.map((item) => item.path) : [entry.path],
+  );
+  // With nested routes only the most specific item is the active one.
+  const isPathActive = (path: string) =>
+    matchesPath(path) &&
+    !navPaths.some((other) => other.startsWith(`${path}/`) && matchesPath(other));
 
   const handleNavClick = mobileOpen ? onMobileClose : undefined;
 
@@ -336,6 +377,7 @@ export default function Sidebar({ mobileOpen, onMobileClose }: SidebarProps) {
     ADMIN: "Administrador",
     TEACHER: "Profesor",
     STUDENT: "Estudiante",
+    COORDINATOR: "Coordinador",
   };
 
   const drawerContent = (

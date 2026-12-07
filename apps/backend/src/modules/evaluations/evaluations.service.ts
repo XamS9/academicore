@@ -79,6 +79,20 @@ export class EvaluationsService {
       }
     }
 
+    // Grades are bounded by max_score, so it cannot drop below one already given.
+    if (dto.maxScore !== undefined) {
+      const highest = await prisma.grade.aggregate({
+        where: { evaluationId: id },
+        _max: { score: true },
+      });
+      if (highest._max.score !== null && Number(highest._max.score) > dto.maxScore) {
+        throw new HttpError(
+          400,
+          `La puntuación máxima no puede ser menor que una calificación ya registrada (${Number(highest._max.score)})`,
+        );
+      }
+    }
+
     return prisma.evaluation.update({
       where: { id },
       data: {

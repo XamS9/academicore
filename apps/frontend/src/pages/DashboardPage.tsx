@@ -45,6 +45,7 @@ import { academicRecordsService } from "../services/academic-records.service";
 import { evaluationsService } from "../services/evaluations.service";
 import { studentSubmissionsService } from "../services/student-submissions.service";
 import { announcementsService } from "../services/announcements.service";
+import type { UserType } from "../types";
 import { formatPrerequisitesLine, listPrerequisiteSubjects } from "../components/SubjectPrerequisitesCaption";
 
 interface AuditLog {
@@ -68,7 +69,7 @@ interface QuickAction {
   label: string;
   path: string;
   icon: React.ReactNode;
-  roles: Array<"ADMIN" | "TEACHER" | "STUDENT">;
+  roles: UserType[];
 }
 
 const quickActions: QuickAction[] = [

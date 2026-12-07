@@ -1,6 +1,6 @@
 // Shared frontend types — mirror backend DTOs
 
-export type UserType = "STUDENT" | "TEACHER" | "ADMIN";
+export type UserType = "STUDENT" | "TEACHER" | "ADMIN" | "COORDINATOR";
 
 export type AcademicStatus =
   | "ACTIVE"
