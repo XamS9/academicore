@@ -24,9 +24,10 @@ export function formatDateTime(value: string): string {
   return `${formatDate(value)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+/** Required average on what is left. Above 100 it cannot be reached, so no number is shown. */
 export function formatRequired(required: number | null): string {
   if (required === null) return "—";
-  if (required > 100) return `${formatGrade(required)} (no alcanza)`;
+  if (required > 100) return "No alcanza";
   if (required <= 0) return "Ya aprobó";
   return formatGrade(required);
 }
