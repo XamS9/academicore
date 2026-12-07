@@ -219,11 +219,16 @@ export default function RiskModelPage() {
   return (
     <Box>
       <Typography variant="h5" sx={{ mb: 0.5 }}>Modelo predictivo</Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
         {active
           ? `El riesgo se estima con la versión ${active.version} del modelo.`
           : "Sin modelo activo: el riesgo se estima con las reglas."}
       </Typography>
+      <Alert severity="warning" sx={{ mb: 3 }}>
+        Funcionalidad experimental, no implementada por completo y fuera del alcance del análisis y
+        diseño de SATA. Puede omitirse en la revisión: sin un modelo activo, SATA estima el riesgo con
+        los pesos fijos de la regla.
+      </Alert>
 
       <Paper sx={{ p: 2.5, borderRadius: 2, mb: 2 }}>
         <Typography variant="subtitle1" sx={{ mb: 1 }}>Entrenar una versión nueva</Typography>

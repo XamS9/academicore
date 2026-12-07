@@ -4,12 +4,13 @@ API REST con Express.js para el sistema de gestión académica Academicore.
 
 ## Descripción General
 
-El backend proporciona endpoints REST para todas las características de gestión académica: autenticación de usuarios, matrícula, calificaciones, certificaciones y operaciones administrativas. Está construido con Express, ORM Prisma, validación Zod y autenticación JWT.
+El backend proporciona endpoints REST para todas las características de gestión académica: autenticación de usuarios, matrícula, calificaciones, certificaciones, pagos, la Alerta Temprana Académica (SATA) y operaciones administrativas. Está construido con Express, ORM Prisma, validación Zod y autenticación JWT.
 
 ## Stack Tecnológico
 
 - **Framework**: Express 4
-- **Base de Datos**: PostgreSQL 16 (via ORM Prisma 5)
+- **Base de Datos**: PostgreSQL 16 (via ORM Prisma 7 con `@prisma/adapter-pg`)
+- **Pruebas**: Vitest 3 (unitarias e integración)
 - **Validación**: Zod 3
 - **Autenticación**: JWT (jsonwebtoken) + bcryptjs
 - **Almacenamiento de Archivos**: AWS S3 + sistema de archivos local
@@ -72,18 +73,30 @@ src/
 │   ├── enrollments/
 │   ├── grades/
 │   ├── certifications/
+│   ├── early-warning/          # SATA: evaluación del riesgo, alertas, intervenciones y consultas
 │   └── ...
 ├── shared/
 │   ├── http-error.ts           # Clase HttpError
 │   ├── prisma.client.ts        # Cliente Prisma singleton
+│   ├── storage/                # Almacenamiento de archivos (local o S3)
 │   └── seed.ts                 # Lógica de carga reutilizable
-└── migrations/
-    └── 001_trigger_and_sp.sql  # Triggers SQL y procedimientos almacenados
+├── test/integration/           # Pruebas de integración (requieren base de datos)
+└── migrations/                 # SQL manual: triggers y procedimientos adicionales
+    ├── 001_trigger_and_sp.sql
+    ├── 002_improvements.sql
+    └── 003_settings_in_triggers.sql
 
 prisma/
 ├── schema.prisma               # Esquema de base de datos
-├── migrations/                 # Migraciones auto-generadas
+├── migrations/                 # Migraciones de Prisma
 └── seed.ts                     # Punto de entrada de carga de datos
+
+scripts/
+├── generate-manual.js          # Manual de usuario (HTML/PDF con capturas)
+├── seed-sata-demo.ts           # Datos de demostración de SATA
+├── generate-synthetic-cohort.ts# Cohorte sintética
+├── measure-sata.ts             # Medición de tiempos de SATA
+└── evaluate-sata-offline.ts    # Evaluación fuera de línea de la estimación
 ```
 
 ## Patrón de Módulo
@@ -168,6 +181,8 @@ router.post('/', authenticate, authorize('ADMIN'), ...)
 - `TEACHER` — Gestión de clases y calificaciones
 - `STUDENT` — Ver calificaciones propias, contenido
 
+Además existe el rol `COORDINATOR` (asignado mediante `user_roles`): atiende las alertas de SATA solo de las carreras que el administrador le asigna en `coordinator_careers`. Se autoriza con `authorize("COORDINATOR", "ADMIN")`.
+
 ### JWT Payload
 ```typescript
 {
@@ -200,22 +215,29 @@ Definido en `prisma/schema.prisma`. Modelos clave:
 - `Evaluation` → `Grade` — Calificaciones individuales
 - `AcademicRecord` — Calificación final por materia (auto-generado por trigger)
 
+**Alerta Temprana (SATA)**
+- `RiskAssessment` — Evaluación de riesgo de una materia inscrita (indicadores, probabilidad, nivel y factores); solo inserción, una vigente por estudiante y grupo
+- `RiskAlert` — Alerta de nivel ALTO y su ciclo de vida (OPEN, ACKNOWLEDGED, IN_INTERVENTION, RESOLVED, DISMISSED, EXPIRED)
+- `RiskIntervention` — Intervención registrada por el coordinador
+- `RiskModel` — Versiones del modelo predictivo opcional
+- `CoordinatorCareer` — Carreras asignadas a cada coordinador
+
 **Otros**
 - `Certification` — Certificado (con verificación de código QR)
-- `SystemSettings` — Configuración de aplicación
+- `SystemSettings` — Configuración de aplicación (incluye los parámetros de riesgo de SATA)
+- `Notification`, `Payment`, `Announcement`, `CalendarEvent` — Avisos, pagos, anuncios y calendario
 
 **Convención de Nombres**: Los nombres de tabla en BD usan `@@map("snake_case")` mientras que los modelos Prisma usan PascalCase.
 
 ### Triggers y Procedimientos Almacenados
-Los triggers SQL en `src/migrations/001_trigger_and_sp.sql` **deben aplicarse manualmente** después de migraciones:
-```bash
-psql -U $POSTGRES_USER -d $POSTGRES_DB -f src/migrations/001_trigger_and_sp.sql
-```
+Las migraciones de Prisma instalan:
+- `trg_generate_academic_record` — Genera el `AcademicRecord` con la regla oficial de nota final (promedio ponderado normalizado por la puntuación máxima y nota mínima de `system_settings`)
+- `sp_enroll_student` — Inscripción validada de un estudiante
 
-Estos implementan:
-- Generación automática de `AcademicRecord` cuando se finalizan calificaciones
-- Gestión de marcas de tiempo (created_at, updated_at)
-- Verificaciones de consistencia de datos
+Los scripts de `src/migrations/` agregan, **aplicándolos manualmente**, el trigger de estado académico `AT_RISK`, la auditoría de cambios de nota y `sp_drop_enrollment_subject`:
+```bash
+psql -U $POSTGRES_USER -d $POSTGRES_DB -f src/migrations/003_settings_in_triggers.sql
+```
 
 ## Endpoints de API
 
@@ -223,39 +245,35 @@ Todos los endpoints prefijados con `/api`. Autenticación requerida a menos que 
 
 ### Auth (Público)
 - `POST /api/auth/login` — Iniciar sesión con correo/contraseña
-- `POST /api/auth/register` — Registrar nuevo usuario
+- `POST /api/auth/register` — Solicitud de registro
 - `POST /api/auth/refresh` — Actualizar token de acceso
-- `GET /api/auth/verify/:code` — Verificar correo
 
-### Estudiantes
-- `GET /api/estudiantes` — Listar estudiantes (admin/profesor)
-- `POST /api/estudiantes` — Crear estudiante (admin)
-- `GET /api/estudiantes/:id` — Obtener estudiante (admin/profesor/propio)
-- `PUT /api/estudiantes/:id` — Actualizar estudiante (admin)
-- `DELETE /api/estudiantes/:id` — Eliminar lógicamente estudiante (admin)
+### Prefijos por módulo
 
-### Profesores
-- Estructura REST similar a estudiantes
+| Prefijo | Módulo |
+|---------|--------|
+| `/api/users`, `/api/students`, `/api/teachers` | Usuarios, estudiantes y profesores |
+| `/api/careers`, `/api/subjects`, `/api/departments`, `/api/syllabus` | Estructura académica |
+| `/api/academic-periods`, `/api/classrooms`, `/api/groups` | Períodos, aulas y grupos |
+| `/api/enrollments`, `/api/admission-documents` | Inscripciones y documentos de admisión |
+| `/api/evaluation-types`, `/api/evaluations`, `/api/grades`, `/api/student-submissions` | Evaluaciones, calificaciones y entregas |
+| `/api/academic-records`, `/api/certifications` | Historial académico y certificados |
+| `/api/topics`, `/api/content-items`, `/api/uploads` | Contenido y archivos |
+| `/api/notifications`, `/api/announcements`, `/api/calendar-events` | Avisos, anuncios y calendario |
+| `/api/payments`, `/api/reports`, `/api/audit-logs`, `/api/configuracion` | Pagos, reportes, auditoría y configuración |
+| `/api/early-warning` | Alerta Temprana Académica (SATA) |
 
-### Matrículas
-- `GET /api/matriculas` — Listar matrículas
-- `POST /api/matriculas` — Matricular estudiante
-- `PUT /api/matriculas/:id` — Actualizar matrícula
-- `DELETE /api/matriculas/:id` — Eliminar matrícula
+### Alerta Temprana (`/api/early-warning`)
+- `GET /groups/:groupId/risk` — Riesgo de los estudiantes de un grupo (profesor del grupo)
+- `GET /alerts`, `GET /alerts/:id` — Bandeja priorizada y detalle explicado (coordinador de la carrera, administrador)
+- `PATCH /alerts/:id/acknowledge`, `/resolve`, `/dismiss` — Acciones sobre la alerta (coordinador)
+- `POST /alerts/:id/interventions` — Registrar intervención (coordinador)
+- `POST /reassess`, `GET /reassess/preview`, `GET /reassess/:jobId` — Reevaluación de un período y su progreso (administrador)
+- `POST /periods/:periodId/expire-alerts` — Vencer las alertas de un período cerrado (administrador)
+- `GET /coordinators`, `PUT /coordinators/:userId/careers` — Asignación de carreras a coordinadores (administrador)
+- `GET /models`, `POST /models/train`, `POST /models/:id/activate`, `POST /models/:id/deactivate` — Modelo predictivo opcional (administrador)
 
-### Calificaciones
-- `GET /api/calificaciones` — Listar calificaciones
-- `POST /api/calificaciones` — Registrar calificación
-- `PUT /api/calificaciones/:id` — Actualizar calificación
-
-### Certificaciones
-- `GET /api/certificaciones` — Listar certificados
-- `POST /api/certificaciones` — Generar certificado
-- `GET /api/certificaciones/:code/verify` — Verificar certificado por código QR
-
-### Sistema
-- `GET /api/system-settings` — Obtener configuración del sistema (admin)
-- `PUT /api/system-settings` — Actualizar configuración (admin)
+> **Aviso — modelo predictivo:** las rutas `/models*`, la tabla `risk_models` (`RiskModel`), el código de `src/modules/early-warning/model/` y `synthetic/`, y los scripts `sata:cohort` y `sata:evaluate` son una funcionalidad experimental de aprendizaje automático, **no implementada por completo y fuera del alcance del análisis y diseño de SATA**. Puede omitirse en la revisión: sin un modelo activo, SATA estima el riesgo con los pesos fijos de la regla (`assessment/probability.ts`).
 
 **Lista completa de endpoints:** Ver routers de módulos individuales en `src/modules/`.
 
@@ -299,8 +317,25 @@ npm run prisma:studio
 # Cargar base de datos con datos de ejemplo
 npm run prisma:seed
 
-# Configuración completa: migrar + cargar + imprimir recordatorio SQL
+# Configuración completa: migrar + cargar
 npm run db:setup
+```
+
+## Pruebas
+
+```bash
+npm test                  # Pruebas unitarias (Vitest)
+npm run test:watch        # Modo observación
+npm run test:integration  # Pruebas de integración contra la base de datos (RUN_INTEGRATION=1)
+```
+
+## Scripts de SATA
+
+```bash
+npm run sata:demo -- [--clean]                 # Estudiantes de demostración con alertas en todos los estados
+npm run sata:cohort -- --confirm [--clean]     # Cohorte sintética de estudiantes y períodos
+npm run sata:measure                           # Tiempos de respuesta de SATA
+npm run sata:evaluate                          # Evaluación fuera de línea sobre la cohorte sintética
 ```
 
 ## Desarrollo
@@ -348,7 +383,7 @@ npm run prisma:studio
 
 - **Helmet** — Encabezados de seguridad HTTP (HSTS, CSP, X-Frame-Options, etc.)
 - **CORS** — Configurado para origen del frontend
-- **bcryptjs** — Hash de contraseñas (12 rondas)
+- **bcryptjs** — Hash de contraseñas (10 rondas)
 - **JWT** — Autenticación basada en tokens, sin almacenamiento de sesión
 - **Eliminación Lógica** — Eliminación lógica preserva auditoría
 - **AuditLog** — Todos los cambios registrados
@@ -365,8 +400,8 @@ Cambiar en `src/shared/storage/` — interfaz `StorageProvider` con implementaci
 
 ## Carga de Datos
 
-`prisma/seed.ts` crea datos de ejemplo para desarrollo:
-- Usuarios admin, profesor, estudiante
+`prisma/seed.ts` (con la lógica en `src/shared/seed.ts`) crea datos de ejemplo para desarrollo:
+- Usuarios admin (`admin@academicore.com` / `admin123`), profesor (`prof.garcia@academicore.com` / `teacher123`), coordinador (`coord.sistemas@academicore.com` / `coord123`) y estudiante (`ana.garcia@academicore.com` / `student123`), además de los usuarios E2E
 - Carreras y materias
 - Períodos académicos y grupos
 - Matrículas y calificaciones

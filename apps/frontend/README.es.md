@@ -8,7 +8,8 @@ El frontend proporciona una interfaz de usuario completa para gestión académic
 - **Dashboard del Estudiante** — Ver calificaciones, contenido del curso, certificaciones
 - **Portal del Profesor** — Gestionar clases, registrar calificaciones, ver envíos de estudiantes
 - **Panel de Administración** — Gestión de usuarios, configuración del sistema, registros de auditoría
-- **Páginas Públicas** — Inicio de sesión, registro, verificación de correo
+- **Alerta Temprana (SATA)** — Pestaña «Riesgo» del grupo para el profesor, bandeja y detalle de alertas para el coordinador, parámetros y coordinadores para el administrador
+- **Páginas Públicas** — Inicio de sesión, solicitud de registro, verificación de certificados
 
 **Idioma**: Rutas en español (`/estudiantes`, `/profesores`, etc.) con etiquetas de UI en español.
 
@@ -21,8 +22,9 @@ El frontend proporciona una interfaz de usuario completa para gestión académic
 - **Cliente HTTP**: Axios con interceptor JWT
 - **Gestión de Estado**: React Context (estado de autenticación)
 - **Herramienta de Construcción**: Vite 5
-- **Gráficos**: Recharts (visualización de calificaciones)
+- **Gráficos**: Recharts (calificaciones, reportes y trayectoria del riesgo)
 - **Iconos**: Material-UI Icons
+- **Pruebas**: Playwright (pruebas visuales y flujo E2E de SATA)
 
 ## Inicio Rápido
 
@@ -42,9 +44,10 @@ El frontend lee desde `.env` en la raíz del monorepo:
 
 ```env
 VITE_API_URL=http://localhost:3000/api
+VITE_E2E_PREFILL=false
 ```
 
-Esto le dice al frontend dónde está ubicada la API del backend.
+`VITE_API_URL` le dice al frontend dónde está ubicada la API del backend; `VITE_E2E_PREFILL=true` precarga el login con los usuarios de prueba.
 
 ## Estructura del Proyecto
 
@@ -67,8 +70,13 @@ src/
 │   │   ├── panels/             # Componentes anidados en páginas de detalle
 │   │   │   ├── GroupContentPanel.tsx
 │   │   │   ├── GroupEvaluationsPanel.tsx
-│   │   │   └── GroupGradesPanel.tsx
+│   │   │   ├── GroupGradesPanel.tsx
+│   │   │   ├── GroupSyllabusPanel.tsx
+│   │   │   └── GroupRiskPanel.tsx  # Pestaña «Riesgo» (SATA)
 │   │   └── ...
+│   ├── coordinator/            # Páginas del coordinador (SATA)
+│   │   ├── RiskAlertsPage.tsx
+│   │   └── RiskAlertDetailPage.tsx
 │   ├── admin/                  # Páginas solo para admin
 │   │   ├── UsersPage.tsx
 │   │   ├── EnrollmentsPage.tsx
@@ -81,6 +89,7 @@ src/
 │   └── certifications/
 │       └── CertificationsPage.tsx
 ├── components/
+│   ├── early-warning/          # Componentes de SATA (diálogos, gráfico de trayectoria, nivel)
 │   ├── layout/                 # Componentes de layout compartido
 │   │   ├── AppLayout.tsx       # Layout principal con sidebar
 │   │   ├── Sidebar.tsx         # Sidebar de navegación
@@ -112,47 +121,36 @@ Las rutas están organizadas por rol de usuario y área de características. Los
 
 ### Rutas Públicas
 - `/login` — Página de inicio de sesión
-- `/register` — Página de registro
-- `/verify/:code` — Verificación de correo
+- `/registro` — Solicitud de registro (admisión)
+- `/verify` y `/verify/:code` — Verificación de certificados
 
 ### Rutas Autenticadas (envueltas en `AppLayout`)
-- `/` — Dashboard (todos los roles)
+- `/dashboard` — Dashboard (todos los roles)
+- `/anuncios` — Anuncios (todos los roles)
 
-**Rutas de Estudiante** (`/estudiantes`):
-- `/estudiantes` — Lista de estudiantes (admin/profesor)
-- `/estudiantes/:id` — Detalle de estudiante (admin/profesor/propio)
+**Administrador**:
+- `/usuarios` — Gestión de usuarios
+- Gestión académica: `/carreras`, `/materias`, `/periodos`, `/aulas`, `/departamentos`, `/grupos`
+- Enseñanza: `/inscripciones`, `/contenido`, `/evaluaciones`, `/calificaciones`
+- Sistema: `/solicitudes-registro`, `/certifications`, `/auditoria`, `/configuracion`, `/calendario`, `/pagos`, `/reportes`, `/ui-standards`
 
-**Rutas de Profesor** (`/profesores`):
-- `/profesores` — Lista de profesores (admin)
-- `/profesores/:id` — Detalle de profesor (admin)
+**Profesor**:
+- `/mis-grupos` — Grupos del profesor
+- `/mis-grupos/:groupId` — Detalle del grupo con pestañas Evaluaciones, Calificaciones, Contenido, Temario y Riesgo
 
-**Rutas Académicas**:
-- `/carreras` — Carreras (admin)
-- `/materias` — Materias (admin)
-- `/periodos` — Períodos académicos (admin)
+**Estudiante**:
+- Académico: `/mi-inscripcion`, `/inscribir-materias`, `/mi-contenido`, `/mis-calificaciones`
+- Trayectoria: `/mi-carrera`, `/historial-calificaciones`, `/academic-history`, `/certifications`
+- `/mis-pagos` — Pagos
 
-**Rutas de Grupo/Clase** (`/aulas`, `/grupos`):
-- `/aulas` — Lista de clases/grupos (admin/profesor)
-- `/aulas/:id` — Detalle de clase con pestañas anidadas (profesor)
-  - Pestaña de contenido (GroupContentPanel)
-  - Pestaña de evaluaciones (GroupEvaluationsPanel)
-  - Pestaña de calificaciones (GroupGradesPanel)
-- `/grupos` — Gestión de grupos (admin/profesor)
+**Alerta Temprana (SATA)**:
+- `/alertas-riesgo` — Bandeja de alertas (coordinador: solo sus carreras; administrador: todas)
+- `/alertas-riesgo/:id` — Detalle explicado de la alerta, intervenciones y cambios de estado
+- `/alertas-riesgo/modelo` — Modelo predictivo opcional (administrador)
+- `/coordinadores` — Asignación de carreras a coordinadores (administrador)
+- Los parámetros de riesgo y la reevaluación están en la sección «Alerta temprana» de `/configuracion`
 
-**Rutas de Calificaciones** (`/calificaciones`):
-- `/estudiantes/:id/calificaciones` — Historial de calificaciones de estudiante
-- Interfaces de entrada de calificaciones para profesor/admin
-
-**Rutas de Certificación** (`/certificaciones`):
-- `/certificaciones` — Lista de certificados y generación
-
-**Rutas de Admin** (`/admin`):
-- `/admin/usuarios` — Gestión de usuarios
-- `/admin/matriculas` — Gestión de matrículas
-- `/admin/aulas` — Admin de clases/grupos
-- `/admin/anuncios` — Anuncios
-- `/admin/configuracion` — Configuración del sistema
-- `/admin/auditoria` — Registros de auditoría
+> **Aviso — modelo predictivo:** la pantalla `/alertas-riesgo/modelo` (`pages/admin/RiskModelPage.tsx`) es una funcionalidad experimental, **no implementada por completo y fuera del alcance del análisis y diseño de SATA**. Puede omitirse en la revisión; la propia pantalla muestra este aviso.
 
 Lógica completa de enrutamiento en `src/App.tsx`.
 
@@ -330,6 +328,17 @@ npm run lint             # Desde apps/frontend
 
 Ejecuta ESLint en `src/` con soporte TypeScript.
 
+### Pruebas
+
+Con backend y frontend en marcha (`npm run dev` desde la raíz):
+```bash
+npm run test:visual          # Pruebas Playwright (tests/visual)
+npm run test:visual:update   # Regenerar capturas de referencia
+npm run test:visual:ui       # Modo interactivo
+```
+
+`tests/visual/sata.e2e.spec.ts` recorre el flujo de SATA: calificación → alerta → intervención → cierre.
+
 ### Depuración
 
 **Herramientas del Navegador**:
@@ -360,6 +369,7 @@ Configurar en `.env` en raíz del monorepo:
 
 ```env
 VITE_API_URL=http://localhost:3000/api
+VITE_E2E_PREFILL=false
 ```
 
 Acceder en código:
