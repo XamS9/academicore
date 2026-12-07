@@ -35,6 +35,7 @@ import HelpTip from "../../components/early-warning/HelpTip";
 import { useToast } from "../../hooks/useToast";
 import { getApiErrorMessage } from "../../services/api";
 import { earlyWarningService, type ModelList, type RiskModel } from "../../services/early-warning.service";
+import { RISK_TAB_PARAM } from "./SystemSettingsPage";
 
 const metric = (v: number | null) => (v === null ? "—" : v.toFixed(3));
 const percent = (v: number | null) => (v === null ? "—" : `${(v * 100).toFixed(1)} %`);
@@ -330,7 +331,7 @@ export default function RiskModelPage() {
         <Alert
           severity={toast?.severity}
           onClose={clearToast}
-          action={toast?.severity === "success" ? <Button color="inherit" size="small" onClick={() => navigate("/configuracion")}>Reevaluar</Button> : undefined}
+          action={toast?.severity === "success" ? <Button color="inherit" size="small" onClick={() => navigate(`/configuracion?tab=${RISK_TAB_PARAM}`)}>Reevaluar</Button> : undefined}
         >
           {toast?.message}
         </Alert>

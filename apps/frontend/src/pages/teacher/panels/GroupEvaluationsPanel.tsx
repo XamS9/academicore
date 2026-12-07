@@ -29,6 +29,7 @@ import PendingIcon from "@mui/icons-material/HourglassEmpty";
 import { DataTable, Column } from "../../../components/ui/DataTable";
 import { useToast } from "../../../hooks/useToast";
 import { evaluationsService } from "../../../services/evaluations.service";
+import { getApiErrorMessage } from "../../../services/api";
 import { evaluationTypesService } from "../../../services/evaluation-types.service";
 import {
   studentSubmissionsService,
@@ -192,8 +193,8 @@ export default function GroupEvaluationsPanel({ groupId }: Props) {
       }
       setDialogOpen(false);
       loadEvals();
-    } catch {
-      showToast("Error al guardar evaluación", "error");
+    } catch (err) {
+      showToast(getApiErrorMessage(err, "Error al guardar evaluación"), "error");
     }
   };
 

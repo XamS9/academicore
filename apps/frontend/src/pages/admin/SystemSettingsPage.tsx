@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useSearchParams } from "react-router-dom";
 import Box from "@mui/material/Box";
 import Typography from "@mui/material/Typography";
 import TextField from "@mui/material/TextField";
@@ -26,6 +27,8 @@ import RiskSettingsSection, {
 } from "./RiskSettingsSection";
 
 const RISK_TAB = 4;
+/** `?tab=alerta-temprana` opens the early-warning tab (link from P-07 after (de)activating a model). */
+export const RISK_TAB_PARAM = "alerta-temprana";
 
 interface SignatureBlock {
   image: string | null;
@@ -177,7 +180,8 @@ function SettingsTabPanel({ children, value, index }: { children: ReactNode; val
 }
 
 export default function SystemSettingsPage() {
-  const [tab, setTab] = useState(0);
+  const [searchParams] = useSearchParams();
+  const [tab, setTab] = useState(searchParams.get("tab") === RISK_TAB_PARAM ? RISK_TAB : 0);
   const [form, setForm] = useState<SettingsForm>(defaultForm);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);

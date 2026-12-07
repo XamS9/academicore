@@ -14,6 +14,12 @@ export const academicPeriodsService = {
     api.get(`/academic-periods/${id}/progress`).then((r) => r.data),
   startGrading: (id: string) =>
     api.patch(`/academic-periods/${id}/start-grading`).then((r) => r.data),
+  /** `expiredAlerts` is null when the period closed but expiring its risk alerts failed. */
   closePeriod: (id: string, force = false) =>
-    api.post(`/academic-periods/${id}/close`, { force }).then((r) => r.data),
+    api
+      .post<{ success: boolean; periodName: string; expiredAlerts: number | null }>(
+        `/academic-periods/${id}/close`,
+        { force },
+      )
+      .then((r) => r.data),
 };
