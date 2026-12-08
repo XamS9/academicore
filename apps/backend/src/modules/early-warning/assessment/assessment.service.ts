@@ -6,7 +6,7 @@ import {
   loadActiveModel,
   loadEnrollments,
   loadInputs,
-  loadPreviousLevels,
+  loadPreviousSeverities,
   loadRiskSettings,
   lockEnrollments,
   saveAssessments,
@@ -18,24 +18,26 @@ import {
   uniqueSorted,
   type EnrollmentKey,
 } from "./enrollment-selector";
+import { isAlertRelevant } from "./classifier";
 import { evaluateEnrollment } from "./evaluate";
-import { gateRule, signalsLevelChange, type RiskEvent } from "./risk-control";
+import { gateRule, signalsSeverityChange, type RiskEvent } from "./risk-control";
 
 const BATCH_SIZE = 100;
 const TX_OPTIONS = { maxWait: 15_000, timeout: 60_000 };
 
 export interface AssessmentSummary extends AlertChanges {
   evaluated: number;
-  levelChanges: number;
+  severityChanges: number;
   failed: number;
 }
 
 const emptySummary = (): AssessmentSummary => ({
   evaluated: 0,
-  levelChanges: 0,
+  severityChanges: 0,
   failed: 0,
   alertsOpened: 0,
   alertsResolved: 0,
+  alertsEscalated: 0,
 });
 
 function add(total: AssessmentSummary, part: AssessmentSummary) {
@@ -77,6 +79,19 @@ export class AssessmentService {
           });
       });
     });
+  }
+
+  /**
+   * Attendance saved: the same event as a grade (treated as CE1), because absences
+   * change the indicators of the enrollment just like a grade does.
+   */
+  attendanceRecorded(keys: EnrollmentKey[]): void {
+    this.gradeRegistered(keys);
+  }
+
+  /** CE2 scoped to some enrollments (daily job), awaited. */
+  async reassessEnrollments(keys: EnrollmentKey[]): Promise<AssessmentSummary> {
+    return this.assessAll("CE2", keys);
   }
 
   /** Resolves when no CE1 is pending. Used by tests and scripts. */
@@ -146,34 +161,38 @@ export class AssessmentService {
       const now = new Date();
       const model = await loadActiveModel(tx);
       const inputs = await loadInputs(tx, active, settings, now);
-      const previous = await loadPreviousLevels(tx, active.map((l) => l.enrollment));
+      const previous = await loadPreviousSeverities(tx, active.map((l) => l.enrollment));
       const results = active.map(({ enrollment, careerId }) => {
         const { partial, history } = inputs.get(keyOf(enrollment))!;
-        return { enrollment, careerId, result: evaluateEnrollment(partial, history, settings, model) };
+        return {
+          enrollment,
+          careerId,
+          result: evaluateEnrollment(partial, history, settings, model, careerId),
+        };
       });
 
-      const ids = await saveAssessments(tx, results, now);
+      const ids = await saveAssessments(tx, results, now, settings.configVersionId);
       const outputs = results.map(({ enrollment, careerId, result }) => {
         const key = keyOf(enrollment);
+        const relevant = isAlertRelevant(result);
         return {
           assessmentId: ids.get(key)!,
           ...enrollment,
           careerId,
-          level: result.level,
-          probability: result.estimate.p,
-          sufficientEvidence: result.sufficientEvidence,
-          levelChanged: signalsLevelChange(
-            result.sufficientEvidence,
-            previous.get(key) ?? null,
-            result.level,
-          ),
+          severity: result.severity,
+          severitySource: result.severitySource,
+          score: result.score,
+          method: result.estimate.method,
+          triggered: result.triggered,
+          alertRelevant: relevant,
+          severityChanged: signalsSeverityChange(relevant, previous.get(key) ?? null, result.severity.code),
         };
       });
       const changes = await alertsService.receiveAssessments(tx, outputs);
 
       return {
         evaluated: outputs.length,
-        levelChanges: outputs.filter((o) => o.levelChanged).length,
+        severityChanges: outputs.filter((o) => o.severityChanged).length,
         failed: 0,
         ...changes,
       };

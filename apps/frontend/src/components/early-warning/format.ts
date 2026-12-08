@@ -1,4 +1,4 @@
-import type { AlertStatus, InterventionType } from "../../services/early-warning.service";
+import type { AlertStatus, CommitmentStatus, Method, Participant, Responsible } from "../../services/early-warning.service";
 
 /** One decimal, as every grade in SATA. */
 export const formatGrade = (v: number | null) => (v === null ? "—" : v.toFixed(1));
@@ -41,11 +41,38 @@ export const STATUS_LABELS: Record<AlertStatus, string> = {
   EXPIRED: "Vencida",
 };
 
-export const INTERVENTION_LABELS: Record<InterventionType, string> = {
-  MEETING: "Reunión",
-  TUTORING: "Tutoría",
-  MESSAGE: "Mensaje",
-  LOAD_ADJUSTMENT: "Ajuste de carga",
-  REFERRAL: "Referimiento",
-  OTHER: "Otro",
+export const COMMITMENT_STATUS_LABELS: Record<CommitmentStatus, string> = {
+  PENDING: "Pendiente",
+  MET: "Cumplido",
+  PARTIALLY_MET: "Cumplido en parte",
+  NOT_MET: "No cumplido",
+  CANCELLED: "Cancelado",
+};
+
+export const PARTICIPANT_LABELS: Record<Participant, string> = {
+  STUDENT: "Estudiante",
+  TEACHER: "Docente",
+  ORIENTATION: "Orientación",
+  FAMILY: "Familia",
+};
+
+export const RESPONSIBLE_LABELS: Record<Responsible, string> = {
+  STUDENT: "Estudiante",
+  TEACHER: "Docente",
+  ORIENTATION: "Orientación",
+  COORDINATOR: "Coordinación",
+};
+
+/**
+ * The number SATA shows (FB-3): under the rules it is an index (sum of points, at
+ * most 100), never a probability; under an active model it is the probability.
+ */
+export function formatScore(method: Method, score: number): string {
+  return method === "MODEL" ? formatProbability(score / 100) : `${Math.round(score)}/100`;
+}
+export const scoreLabel = (method: Method) => (method === "MODEL" ? "Probabilidad de reprobar" : "Índice de riesgo");
+
+export const todayIso = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 };

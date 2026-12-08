@@ -1,104 +1,101 @@
 import {
-  factorText,
-  FAILED_FINAL_TEXT,
-  HIGH_REQUIRED_TEXT,
-  NO_FACTORS_TEXT,
-  requiredText,
-  UNREACHABLE_TEXT,
-} from "./factor-templates";
+  activeLevels,
+  bandLevel,
+  evaluateCriteria,
+  floorOf,
+  maxByRank,
+  resolveCriteria,
+  riskIndex,
+} from "./criteria";
+import { NO_FACTORS_TEXT, requiredText } from "./factor-templates";
 import type {
   ClassifiedResult,
   Estimate,
   FeatureVector,
-  IndicatorCode,
+  PartialInput,
   Projection,
   RiskConfig,
   RiskFactor,
+  SeverityLevelConfig,
+  SeveritySource,
+  TriggeredCriterion,
 } from "./types";
 
-export const HIGH_REQUIRED_AVERAGE = 85;
+const MAX_CRITERIA_FACTORS = 3;
 
-/** Level decision table N1–N5; the first rule that matches wins. */
-export function decideLevel(
-  p: number,
-  projection: Projection,
-  config: RiskConfig,
-): Pick<ClassifiedResult, "level" | "levelRule"> {
-  if (projection.outcome === "FAIL") return { level: "HIGH", levelRule: "N1" };
-  if (p >= config.highThreshold) return { level: "HIGH", levelRule: "N2" };
-  if (p >= config.mediumThreshold) return { level: "MEDIUM", levelRule: "N3" };
-  if (projection.REQ !== null && projection.REQ > HIGH_REQUIRED_AVERAGE) {
-    return { level: "MEDIUM", levelRule: "N4" };
-  }
-  return { level: "LOW", levelRule: "N5" };
-}
-
-function explain(
-  estimate: Estimate,
-  features: FeatureVector,
-  projection: Projection,
-  levelRule: ClassifiedResult["levelRule"],
-): RiskFactor[] {
-  const factors: RiskFactor[] = [];
-  if (levelRule === "N1") {
-    factors.push({
-      code: "UNREACHABLE",
-      contribution: 1,
-      text: projection.REQ === null ? FAILED_FINAL_TEXT : UNREACHABLE_TEXT,
-    });
-  } else if (levelRule === "N4") {
-    factors.push({
-      code: "REQ_HIGH",
-      contribution: Math.max(0, estimate.contributions.REQ ?? 0),
-      text: HIGH_REQUIRED_TEXT,
-    });
-  }
-
-  const positive = (Object.entries(estimate.contributions) as [IndicatorCode, number][])
-    .filter(([, c]) => c > 0)
-    .map(([code, contribution]) => ({
-      code,
-      contribution,
-      text: code === "REQ" ? "" : factorText(code, features),
-    }))
-    .filter((f): f is { code: IndicatorCode; contribution: number; text: string } => f.text !== null)
-    .sort((a, b) => b.contribution - a.contribution)
-    .slice(0, 3)
-    .filter((f) => f.code !== "REQ")
-    .slice(0, 3 - factors.length);
-  factors.push(...positive);
-
-  // The required grade is always shown, whatever its contribution.
+/** Short explanation for lists: the counted criteria with most points, then the required grade. */
+function explain(triggered: TriggeredCriterion[], projection: Projection): RiskFactor[] {
+  const factors: RiskFactor[] = triggered
+    .filter((t) => t.counted && t.points > 0)
+    .slice(0, MAX_CRITERIA_FACTORS)
+    .map((t) => ({ code: t.code, contribution: t.points, text: t.text }));
   const required = requiredText(projection);
-  if (required) {
-    factors.push({
-      code: "REQ",
-      contribution: estimate.contributions.REQ ?? 0,
-      text: required,
-    });
-  }
-
-  if (factors.length === 0) {
-    factors.push({ code: "NONE", contribution: 0, text: NO_FACTORS_TEXT });
-  }
-  return factors.map((f) => ({ ...f, contribution: Number(f.contribution.toFixed(4)) }));
+  if (required) factors.push({ code: "REQ", contribution: 0, text: required });
+  if (factors.length === 0) factors.push({ code: "NONE", contribution: 0, text: NO_FACTORS_TEXT });
+  return factors;
 }
 
-/** 2.6 — Level, sufficient evidence (C4) and explanation. */
+/**
+ * 2.6 — severity, sufficient evidence (C4) and explanation.
+ *
+ * severity = max(level whose band contains the score, highest floor of the fired criteria),
+ * with score = risk index (RULES) or p × 100 (MODEL).
+ *
+ * Without sufficient evidence the assessment opens no alert unless a criterion with
+ * forces_alert fired. Then only those criteria set the severity: the index of a period
+ * that has barely started is not trusted, which is why the minimum evidence exists.
+ */
 export function classify(
   estimate: Estimate,
   projection: Projection,
   features: FeatureVector,
   config: RiskConfig,
+  careerId: string | null,
+  input: PartialInput | null,
 ): ClassifiedResult {
-  const { level, levelRule } = decideLevel(estimate.p, projection, config);
+  const levels = activeLevels(config.levels);
+  if (levels.length === 0) throw new Error("SATA has no active severity level");
+  const triggered = evaluateCriteria(
+    resolveCriteria(config.criteria, careerId),
+    features,
+    input,
+    projection.outcome,
+  );
+  const index = riskIndex(triggered);
+  const score = estimate.method === "MODEL" && estimate.p !== null ? estimate.p * 100 : index;
+  const band = bandLevel(levels, score);
+  const sufficientEvidence = projection.GW + 1e-9 >= config.minGradedWeightPct;
+  const forcedAlert = triggered.some((t) => t.forcesAlert);
+
+  let severity: SeverityLevelConfig = band;
+  let source: SeveritySource = projection.outcome === "PASS" ? "DECIDED_PASS" : "BAND";
+  if (!sufficientEvidence && forcedAlert) {
+    severity = floorOf(triggered, levels, true)!;
+    source = "FORCED";
+  } else {
+    const floor = floorOf(triggered, levels, false);
+    if (floor && floor.rank > band.rank) {
+      severity = maxByRank(band, floor);
+      source = triggered.some((t) => t.forcesAlert) && !band.opensAlert ? "FORCED" : "FLOOR";
+    }
+  }
+
   return {
     features,
     projection,
     estimate,
-    level,
-    levelRule,
-    sufficientEvidence: projection.GW + 1e-9 >= config.minGradedWeightPct,
-    factors: explain(estimate, features, projection, levelRule),
+    riskIndex: index,
+    score,
+    severity,
+    bandSeverity: band,
+    severitySource: source,
+    sufficientEvidence,
+    forcedAlert,
+    triggered,
+    factors: explain(triggered, projection),
   };
 }
+
+/** Whether 3.0 may act on the assessment (C4, or a criterion that forces the alert). */
+export const isAlertRelevant = (r: Pick<ClassifiedResult, "sufficientEvidence" | "forcedAlert">) =>
+  r.sufficientEvidence || r.forcedAlert;

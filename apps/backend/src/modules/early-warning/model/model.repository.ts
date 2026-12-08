@@ -24,7 +24,7 @@ export async function loadClosedEnrollments(db: Db, periodIds: string[]): Promis
       passed: true,
       academicPeriod: { select: { startDate: true } },
       group: { select: { subjectId: true } },
-      student: { select: { career: { select: { code: true } } } },
+      student: { select: { career: { select: { id: true, code: true } } } },
     },
   });
   // All records of any period are needed as history; filtering by a list of student
@@ -50,6 +50,10 @@ export async function loadClosedEnrollments(db: Db, periodIds: string[]): Promis
     where: { evaluation: inPeriods },
     select: { studentId: true, evaluationId: true, submittedAt: true },
   });
+  const attendance = await db.attendanceRecord.findMany({
+    where: { session: inPeriods },
+    select: { studentId: true, status: true, session: { select: { groupId: true, sessionDate: true } } },
+  });
   const prerequisites = await db.subjectPrerequisite.findMany({
     select: { subjectId: true, prerequisiteId: true },
   });
@@ -71,6 +75,7 @@ export async function loadClosedEnrollments(db: Db, periodIds: string[]): Promis
   const gradesByKey = index(grades, enrollmentOf);
   const submissionsByKey = index(submissions, enrollmentOf);
   const prerequisitesBySubject = index(prerequisites, (p) => p.subjectId);
+  const attendanceByKey = index(attendance, (a) => `${a.studentId}:${a.session.groupId}`);
   const loadByStudent = index(load, (l) => `${l.enrollment.studentId}:${l.enrollment.academicPeriodId}`);
 
   return records.map((r) => {
@@ -78,6 +83,7 @@ export async function loadClosedEnrollments(db: Db, periodIds: string[]): Promis
     return {
       studentId: r.studentId,
       careerCode: r.student.career.code,
+      careerId: r.student.career.id,
       periodId: r.academicPeriodId,
       subjectId: r.group.subjectId,
       passed: r.passed,
@@ -93,6 +99,7 @@ export async function loadClosedEnrollments(db: Db, periodIds: string[]): Promis
         gradedAt: g.gradedAt,
       })),
       submissions: submissionsByKey.get(key) ?? [],
+      attendance: (attendanceByKey.get(key) ?? []).map((a) => ({ date: a.session.sessionDate, status: a.status })),
       priorRecords: (historyByStudent.get(r.studentId) ?? [])
         .filter((h) => h.academicPeriod.startDate < r.academicPeriod.startDate)
         .map((h) => ({

@@ -17,6 +17,7 @@
     "sata:cohort": "ts-node --transpile-only scripts/generate-synthetic-cohort.ts",
     "sata:measure": "ts-node --transpile-only scripts/measure-sata.ts",
     "sata:evaluate": "ts-node --transpile-only scripts/evaluate-sata-offline.ts",
+    "sata:tune": "ts-node --transpile-only scripts/tune-sata-defaults.ts",
     "sata:demo": "ts-node --transpile-only scripts/seed-sata-demo.ts"
   },
   "dependencies": {

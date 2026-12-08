@@ -76,7 +76,9 @@ test("SATA · grade → alert → intervention → close", async ({ browser }) =
   test.info().annotations.push({ type: "RT3", description: `${visibleAfter} ms` });
   console.log(`RT3 alert visible after ${visibleAfter} ms`);
   expect(visibleAfter).toBeLessThan(5_000);
-  await expect(row).toContainText("ALTO");
+  // 12 of 50 %: the minimum is out of reach → system criterion, floor Crítico.
+  await expect(row).toContainText("CRÍTICO");
+  await expect(row).toContainText("100/100");
   await attach(c, "P-02");
 
   // ── P-01: the teacher reaches it from the bell ──
@@ -86,17 +88,36 @@ test("SATA · grade → alert → intervention → close", async ({ browser }) =
   await expect(teacher.page).toHaveURL(new RegExp(`/mis-grupos/${group.id}\\?tab=riesgo`));
   await expect(teacher.page.getByRole("row", { name: new RegExp(studentName) })).toContainText("No alcanza la nota mínima con lo que falta");
   await attach(teacher.page, "P-01");
+  // «¿Cómo se calculó?» as a drawer
+  await teacher.page.getByRole("button", { name: new RegExp(`¿Cómo se calculó\\? .*${studentName}`) }).click();
+  await expect(teacher.page.getByRole("dialog").getByText("1. Criterios que se cumplen")).toBeVisible();
+  await expect(teacher.page.getByRole("dialog").getByText("No alcanza la nota mínima")).toBeVisible();
+  await attach(teacher.page, "P-01 explicación");
+  await teacher.page.keyboard.press("Escape");
+  // Attendance tab
+  await teacher.page.getByRole("tab", { name: "Asistencia" }).click();
+  await expect(teacher.page.getByRole("button", { name: "Guardar asistencia" })).toBeVisible();
+  await teacher.page.getByRole("button", { name: "Falta" }).first().click();
+  await teacher.page.getByRole("button", { name: "Guardar asistencia" }).click();
+  await expect(teacher.page.getByText(/Asistencia del .* guardada/)).toBeVisible();
+  await attach(teacher.page, "Asistencia");
 
   // ── P-03, P-04 and P-05 ──
   await row.getByRole("button").click();
   await expect(c.getByText("Por qué")).toBeVisible();
+  await expect(c.getByText("¿Cómo se calculó?")).toBeVisible();
   await c.getByRole("button", { name: "Asignarme" }).click();
   await expect(c.getByText("La alerta quedó a su cargo.")).toBeVisible();
   await c.getByRole("button", { name: "Registrar intervención" }).click();
   const dialog = c.getByRole("dialog");
   await expect(dialog.getByRole("button", { name: "Registrar intervención" })).toBeDisabled();
-  await dialog.getByLabel("Tipo de intervención").click();
+  await dialog.getByRole("combobox", { name: "Tipo" }).click();
   await c.getByRole("option", { name: "Tutoría" }).click();
+  await dialog.getByRole("combobox", { name: "Resultado" }).click();
+  await c.getByRole("option", { name: "Plan acordado" }).click();
+  // An agreed plan needs the next follow-up date.
+  await expect(dialog.getByRole("button", { name: "Registrar intervención" })).toBeDisabled();
+  await dialog.getByLabel("Próximo seguimiento").fill(new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10));
   await dialog.getByLabel("Notas").fill("Tutoría semanal con el monitor de la materia");
   await attach(c, "P-04");
   await dialog.getByRole("button", { name: "Registrar intervención" }).click();
@@ -104,6 +125,10 @@ test("SATA · grade → alert → intervention → close", async ({ browser }) =
   await expect(c.getByRole("button", { name: "Descartar alerta", exact: true })).toBeDisabled();
   await expect(c.getByLabel("Descartar alerta: No se puede descartar: tiene intervenciones")).toBeVisible();
   await c.getByRole("button", { name: "Resolver alerta" }).click();
+  await expect(dialog.getByRole("button", { name: "Resolver alerta" })).toBeDisabled();
+  await dialog.getByRole("combobox", { name: /Motivo/ }).click();
+  await c.getByRole("option", { name: /^Otro/ }).click();
+  await expect(dialog.getByText(/requiere una nota/)).toBeVisible();
   await attach(c, "P-05");
   await dialog.getByRole("button", { name: "Cancelar" }).click();
   await attach(c, "P-03");
@@ -129,16 +154,41 @@ test("SATA · administrator screens and route guards", async ({ browser }) => {
   const p = admin.page;
   await p.goto("/configuracion");
   await p.getByRole("tab", { name: "Alerta temprana" }).click();
-  const evidence = p.getByLabel(/Evidencia mínima/);
-  await evidence.fill("50");
-  await expect(p.getByText("Con nota mínima 60 la evidencia no puede superar 40 %")).toBeVisible();
-  await evidence.fill("20");
+  await expect(p.getByRole("button", { name: "Guardar cambios" })).toBeDisabled();
+  // Niveles de gravedad: the draft is checked before saving.
+  await p.getByRole("tab", { name: "Niveles de gravedad" }).click();
+  await p.getByLabel("Inicio de Bajo").fill("5");
+  await expect(p.getByText(/La primera banda debe empezar en 0/)).toBeVisible();
+  await expect(p.getByText("Cambios sin guardar")).toBeVisible();
+  await p.getByRole("button", { name: "Descartar" }).click();
+  // Criterios
+  await p.getByRole("tab", { name: "Criterios" }).click();
+  await expect(p.getByText("No alcanza la nota mínima").first()).toBeVisible();
+  await attach(p, "P-06 Criterios");
+  // Simulación: no writes
+  await p.getByRole("tab", { name: "Simulación" }).click();
+  await p.getByLabel("Período").click();
+  await p.getByRole("option", { name: "2026-1" }).click();
+  await p.getByRole("button", { name: "Simular" }).click();
+  await expect(p.getByText("Inscripciones por gravedad").first()).toBeVisible({ timeout: 30_000 });
+  await attach(p, "P-06 Simulación");
+  await p.getByRole("tab", { name: "Catálogos" }).click();
+  await expect(p.getByText("Motivos de descarte")).toBeVisible();
+  // General: reevaluate a period
+  await p.getByRole("tab", { name: "General" }).click();
   await p.getByLabel("Período").click();
   await p.getByRole("option", { name: "2026-1" }).click();
   await p.getByRole("button", { name: "Reevaluar período" }).click();
   await p.getByRole("dialog").getByRole("button", { name: "Reevaluar período" }).click();
   await expect(p.getByText(/inscripciones evaluadas en/)).toBeVisible({ timeout: 30_000 });
   await attach(p, "P-06");
+
+  await p.goto("/alertas-riesgo/efectividad");
+  await expect(p.getByText("Efectividad del seguimiento")).toBeVisible();
+  await expect(p.getByText("Alertas por gravedad")).toBeVisible();
+  await attach(p, "Efectividad");
+  await p.goto("/alertas-riesgo/ayuda");
+  await expect(p.getByText("2. Criterios e índice de riesgo")).toBeVisible();
 
   await p.goto("/alertas-riesgo/modelo");
   await expect(p.getByRole("heading", { name: "Modelo predictivo" })).toBeVisible();

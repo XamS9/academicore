@@ -1,6 +1,7 @@
 import { evaluateEnrollment } from "../assessment/evaluate";
 import type {
   ActiveModel,
+  AttendanceEntry,
   ClassifiedResult,
   EvaluationData,
   FeatureVector,
@@ -20,12 +21,16 @@ export type Cut = (typeof CUTS)[number];
 export interface ClosedEnrollment {
   studentId: string;
   careerCode: string;
+  /** For the career overrides of the criteria; absent in synthetic data. */
+  careerId?: string;
   periodId: string;
   subjectId: string;
   passed: boolean;
   evaluations: EvaluationData[];
   grades: GradeData[];
   submissions: { evaluationId: string; submittedAt: Date }[];
+  /** Sessions of the group with the student's status. */
+  attendance?: AttendanceEntry[];
   priorRecords: PriorRecord[];
   prerequisiteIds: string[];
   /** Credits the student was taking in the period, with the date of each drop. */
@@ -71,9 +76,10 @@ export function snapshotAt(
     partial: {
       evaluations: e.evaluations,
       grades,
-      submittedEvaluationIds: new Set(
-        e.submissions.filter((s) => s.submittedAt <= asOf).map((s) => s.evaluationId),
+      submissions: new Map(
+        e.submissions.filter((s) => s.submittedAt <= asOf).map((s) => [s.evaluationId, s.submittedAt]),
       ),
+      attendance: (e.attendance ?? []).filter((a) => a.date <= asOf),
       plannedWeight: 0,
       asOf,
     },
@@ -130,7 +136,7 @@ export async function buildTrainingRows(
     for (const count of counts) {
       for (const moment of ["after", "beforeNext"] as const) {
         const { partial, history } = snapshotAt(e, count, config, moment);
-        const result = evaluateEnrollment(partial, history, config, null);
+        const result = evaluateEnrollment(partial, history, config, null, e.careerId ?? null);
         if (result.projection.outcome !== null) break;
         if (moment === "beforeNext" && result.features.MISS === rows[rows.length - 1].features.MISS) break;
         rows.push({ features: result.features, failed: !e.passed });
@@ -147,5 +153,5 @@ export function replay(
   model: ActiveModel | null,
 ): ClassifiedResult {
   const { partial, history } = snapshotAt(e, gradedCount, config);
-  return evaluateEnrollment(partial, history, config, model);
+  return evaluateEnrollment(partial, history, config, model, e.careerId ?? null);
 }

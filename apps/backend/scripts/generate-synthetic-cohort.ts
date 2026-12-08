@@ -10,6 +10,7 @@
  * Students are SIN-xxxxx and cannot log in. Teachers are docente.sinNN@academicore.test / teacher123.
  * Refuses to run with NODE_ENV=production.
  */
+import { randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { prisma } from "../src/shared/prisma.client";
 import { CAREER_PLANS } from "../src/modules/early-warning/synthetic/career-plans";
@@ -43,12 +44,18 @@ async function clean() {
       const users = `SELECT id FROM users WHERE email LIKE '%.sin%@${EMAIL_DOMAIN}'`;
       for (const sql of [
         `DELETE FROM notifications WHERE related_entity_id IN (${alerts}) OR related_entity_id IN (${groups}) OR user_id IN (${users})`,
+        `DELETE FROM risk_alert_events WHERE alert_id IN (${alerts})`,
+        `DELETE FROM risk_commitment_updates WHERE commitment_id IN (SELECT id FROM risk_commitments WHERE alert_id IN (${alerts}))`,
+        `DELETE FROM risk_commitments WHERE alert_id IN (${alerts})`,
+        `DELETE FROM risk_intervention_causes WHERE intervention_id IN (SELECT id FROM risk_interventions WHERE alert_id IN (${alerts}))`,
         `DELETE FROM risk_interventions WHERE alert_id IN (${alerts})`,
         `DELETE FROM risk_alerts WHERE academic_period_id IN (${periods})`,
         `DELETE FROM risk_assessments WHERE academic_period_id IN (${periods})`,
         `DELETE FROM academic_records WHERE academic_period_id IN (${periods})`,
         `DELETE FROM student_submissions WHERE evaluation_id IN (${evaluations})`,
         `DELETE FROM grades WHERE evaluation_id IN (${evaluations})`,
+        `DELETE FROM attendance_records WHERE session_id IN (SELECT id FROM attendance_sessions WHERE group_id IN (${groups}))`,
+        `DELETE FROM attendance_sessions WHERE group_id IN (${groups})`,
         `DELETE FROM evaluations WHERE group_id IN (${groups})`,
         `DELETE FROM enrollment_subjects WHERE group_id IN (${groups})`,
         `DELETE FROM enrollments WHERE academic_period_id IN (${periods})`,
@@ -218,6 +225,27 @@ async function main() {
   await inBatches(cohort.submissions, (b) =>
     prisma.studentSubmission.createMany({
       data: b.map((s) => ({ ...s, title: "Entrega", type: "TEXT" as const, content: "Entrega sintética" })),
+    }));
+
+  // One session per group and date; its records are the students' statuses.
+  const sessionIds = new Map<string, string>();
+  const groupTeacher = new Map(cohort.groups.map((g, i) => [g.id, teacherIds[i % teacherIds.length]]));
+  const teacherUser = new Map(
+    (await prisma.teacher.findMany({ where: { id: { in: teacherIds } }, select: { id: true, userId: true } })).map((t) => [t.id, t.userId]),
+  );
+  const sessions = [...new Map(cohort.attendance.map((a) => [`${a.groupId}:${a.date.toISOString()}`, a])).values()].map((a) => {
+    const id = randomUUID();
+    sessionIds.set(`${a.groupId}:${a.date.toISOString()}`, id);
+    return { id, groupId: a.groupId, sessionDate: a.date, createdBy: teacherUser.get(groupTeacher.get(a.groupId)!)! };
+  });
+  await inBatches(sessions, (b) => prisma.attendanceSession.createMany({ data: b }));
+  await inBatches(cohort.attendance, (b) =>
+    prisma.attendanceRecord.createMany({
+      data: b.map((a) => ({
+        sessionId: sessionIds.get(`${a.groupId}:${a.date.toISOString()}`)!,
+        studentId: a.studentId,
+        status: a.status,
+      })),
     }));
 
   // In grading order, so fn_generate_academic_record creates records and attempts as in real use.

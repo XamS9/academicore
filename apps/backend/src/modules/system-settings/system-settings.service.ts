@@ -3,37 +3,25 @@ import { prisma } from "../../shared/prisma.client";
 import { HttpError } from "../../shared/http-error";
 import { UpdateSystemSettingsDto } from "./system-settings.dto";
 
+/** SATA fields. They are written by the SATA configuration (it versions them), never here. */
 const RISK_FIELDS = [
   "riskEnabled",
   "riskMinGradedWeightPct",
   "riskMediumThreshold",
   "riskHighThreshold",
   "riskMaxCreditsReference",
+  "riskLastDailyRunAt",
 ] as const;
 
 export class SystemSettingsService {
-  /** Validates the risk parameters as they would end up, not only the ones sent. */
-  private assertRiskParameters(
-    settings: SystemSettings,
-    dto: UpdateSystemSettingsDto,
-  ): void {
-    // With SATA off, its parameters must not block a change of the passing grade.
-    const relevant =
-      RISK_FIELDS.some((f) => dto[f] !== undefined) ||
-      (dto.passingGrade !== undefined && settings.riskEnabled);
-    if (!relevant) return;
-    const passingGrade = dto.passingGrade ?? Number(settings.passingGrade);
-    const evidence = dto.riskMinGradedWeightPct ?? Number(settings.riskMinGradedWeightPct);
-    const medium = dto.riskMediumThreshold ?? Number(settings.riskMediumThreshold);
-    const high = dto.riskHighThreshold ?? Number(settings.riskHighThreshold);
-    if (medium >= high) {
-      throw new HttpError(400, "El umbral de riesgo MEDIO debe ser menor que el de ALTO");
-    }
-    // Keeps the rule that an unreachable grade always has sufficient evidence (R3).
-    if (evidence > 100 - passingGrade) {
+  /** Keeps the rule that an unreachable grade always has sufficient evidence (R3, DEV-28). */
+  private assertRiskParameters(settings: SystemSettings, dto: UpdateSystemSettingsDto): void {
+    if (dto.passingGrade === undefined || !settings.riskEnabled) return;
+    const evidence = Number(settings.riskMinGradedWeightPct);
+    if (evidence > 100 - dto.passingGrade) {
       throw new HttpError(
         400,
-        `Con nota mínima ${passingGrade} la evidencia no puede superar ${100 - passingGrade} %`,
+        `Con nota mínima ${dto.passingGrade} la evidencia mínima de SATA (${evidence} %) no puede superar ${100 - dto.passingGrade} %`,
       );
     }
   }
@@ -60,15 +48,6 @@ export class SystemSettingsService {
     const oldValues: Record<string, unknown> = {};
     const newValues: Record<string, unknown> = {};
 
-    for (const field of RISK_FIELDS) {
-      const next = dto[field];
-      const current = settings[field];
-      const comparable = typeof current === "boolean" ? current : Number(current);
-      if (next !== undefined && next !== comparable) {
-        oldValues[field] = comparable;
-        newValues[field] = next;
-      }
-    }
 
     if (
       dto.passingGrade !== undefined &&
@@ -176,9 +155,6 @@ export class SystemSettingsService {
         ...(dto.maxCreditsPerSubject !== undefined && {
           maxCreditsPerSubject: dto.maxCreditsPerSubject,
         }),
-        ...Object.fromEntries(
-          RISK_FIELDS.filter((f) => dto[f] !== undefined).map((f) => [f, dto[f]]),
-        ),
         ...(dto.signatureImage1 !== undefined && {
           signatureImage1: dto.signatureImage1,
         }),

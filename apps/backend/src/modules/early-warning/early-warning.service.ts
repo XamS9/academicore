@@ -24,6 +24,11 @@ export class EarlyWarningService {
     assessmentService.gradeRegistered(keys);
   }
 
+  /** Attendance saved, imported or deleted: re-evaluates like CE1. Does not wait and does not throw. */
+  attendanceRecorded(keys: EnrollmentKey[]): void {
+    assessmentService.attendanceRecorded(keys);
+  }
+
   /**
    * CE3 and final results, after the period is committed as CLOSED. Evaluation stops by
    * itself (R2 and R7); this expires the alerts. A failure here must not report the close

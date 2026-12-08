@@ -4,6 +4,7 @@ import { prisma } from "../../../shared/prisma.client";
 import { loadRiskSettings } from "../assessment/assessment.repository";
 import type { TrainModelDto } from "../early-warning.dto";
 import { trainLogisticRegression } from "./logistic-regression";
+import { explainCoefficients } from "./coefficient-text";
 import { activationGate, evaluateModel, type ModelMetrics } from "./model-evaluation";
 import { loadClosedEnrollments } from "./model.repository";
 import { buildTrainingRows } from "./training-dataset";
@@ -30,6 +31,10 @@ function toDto(m: RiskModel & { trainer: { firstName: string; lastName: string }
     trainedBy: `${m.trainer.firstName} ${m.trainer.lastName}`,
     trainingPeriods: m.trainingPeriods,
     coefficients: m.coefficients,
+    explainedCoefficients: explainCoefficients(
+      m.coefficients as Record<string, number>,
+      m.featureSpec as Record<string, { mean: number; std: number }> | null,
+    ),
     metrics,
     isActive: m.isActive,
     activatedAt: m.activatedAt,

@@ -1020,23 +1020,38 @@ The admission document check rides on the existing `academicStatus` gate:
 
 ## 31. Early Academic Warning (SATA)
 
-**Actors:** System (evaluates), TEACHER (reads their own groups), COORDINATOR (works the alerts of their careers), ADMIN (parameters, reevaluation, model, coordinator assignment; reads every alert). Students never see SATA data.
+**Actors:** System (evaluates, daily job), TEACHER (reads their own groups, records attendance), COORDINATOR (works the alerts of their careers; reads the risk configuration), ADMIN (risk configuration, catalogs, reevaluation, model, coordinator assignment; reads every alert). Students never see SATA data. Teachers never see interventions, causes or commitments.
 
-Estimates the probability that a student fails each enrolled subject, explains it, opens alerts and records what was done. It never changes `students.academic_status` nor an enrollment. Design documents: `docs/tareas markdown/`. What was built and how it differs from them: `docs/sata/IMPLEMENTATION_NOTES.md`.
+Measures each student's risk of failing each enrolled subject with configurable criteria, explains the number, opens alerts by severity and records the follow-up. It never changes `students.academic_status`, an enrollment or a grade. Design documents: `docs/tareas markdown/`, `docs/proposal/prompt_SATA_configurabilidad.md`. What was built and how it differs from them: `docs/sata/IMPLEMENTATION_NOTES.md`.
 
 ### Risk evaluation (2.0)
 
 | Step | Description |
 |------|-------------|
-| 1 | Triggered when a grade is committed (single or bulk), or by the admin for a whole period (optionally one career) |
+| 1 | Triggered when a grade is committed (single or bulk), when attendance is saved or imported, by the daily job, or by the admin for a whole period (optionally one career) |
 | 2 | Stops if `riskEnabled` is false, the period is CLOSED or the subject is not `ENROLLED` |
-| 3 | Computes 11 indicators: graded weight, average, trend, missed submissions, attempt, prerequisite grade, GPA, pending failed subjects, load, drops and required average |
-| 4 | Projects the final grade and the average required on the remaining weight |
-| 5 | Estimates the probability with the active model, or with fixed rules if there is none. Skipped when the result is already decided |
-| 6 | Assigns LOW, MEDIUM or HIGH and writes the main factors in Spanish |
-| 7 | Stores the assessment (history is kept) and, in the same transaction, updates the alert |
+| 3 | Computes the indicators: graded weight, average, trend, missed submissions (count and %), late submissions, attempt, prerequisite grade, GPA, pending failed subjects, load, drops, required grade, absences (count, %, consecutive). Excused absences never count |
+| 4 | Loads the criteria in force: the global ones, with the student's career overrides replacing those with the same code |
+| 5 | Evaluates each active criterion (indicator, condition, threshold, optional window of days, evaluation-type filter, late-as-absence) |
+| 6 | **Band rule:** within one indicator group (same indicator; all attendance indicators; all submission indicators) only the criterion with most points counts |
+| 7 | **Risk index** = sum of counted points, capped at 100 (RULES). With an active model the number is the probability × 100 (MODEL) |
+| 8 | **Severity** = the level whose band contains the number, raised to the highest floor (`min_severity`) of the criteria that fired |
+| 9 | Skipped criteria and decided results: if the result is already decided (passed or failed for sure) only REQ_UNREACHABLE can fire |
+| 10 | Stores the assessment with its config version, triggered criteria and explanation; in the same transaction, updates the alert |
 
-**Rules:** While the period is OPEN the total weight is at least `maxEvaluationWeight`, because teachers may still be adding evaluations. Below `riskMinGradedWeightPct` the assessment is stored but opens no alert.
+**Rules:** While the period is OPEN the total weight is at least `maxEvaluationWeight`. Below `riskMinGradedWeightPct` the assessment is stored but opens no alert, unless a criterion with `forces_alert` fires; in that case only the floors decide the severity. REQ_UNREACHABLE (required grade above 100) is a system criterion: its indicator and condition cannot change.
+
+### Risk configuration (P-06)
+
+| Step | Description |
+|------|-------------|
+| 1 | ADMIN edits a draft: General (on/off, evidence, load reference), Criterios (global or per career; «Restaurar valores por defecto»), Niveles de gravedad (bands, colours, alerts, notifications, response days), Catálogos |
+| 2 | The draft is validated (first band at 0, no overlapping bands, most severe level opens alerts, codes unique per scope, windows only on absence/submission indicators) |
+| 3 | «Simular» evaluates an open period with the draft without writing: counts by severity now vs. draft, alerts that would open, reopen, escalate, de-escalate or resolve |
+| 4 | «Guardar cambios» stores the whole configuration as a new `risk_config_versions` row and writes an audit log. «Guardar y reevaluar» also reevaluates the chosen period |
+| 5 | Levels and system items are never deleted, only deactivated. Deleting a career deletes its overrides |
+
+Catalog changes apply at once and are audited. COORDINATOR sees P-06 read-only at `/alertas-riesgo/configuracion`.
 
 ### Alerts (3.0)
 
@@ -1044,39 +1059,69 @@ Estimates the probability that a student fails each enrolled subject, explains i
 
 | Event | Effect |
 |-------|--------|
-| Level changes to HIGH | Opens the alert, or reopens it if it was resolved or dismissed. Notifies the group's teacher and the coordinators of the student's career |
-| Level changes to LOW | Resolves the active alert automatically |
+| Severity reaches a level that opens alerts (with evidence, or forced) | Opens the alert, or reopens it if it was resolved or dismissed. Sets `response_due_at` = now + the level's response days. Notifies the teacher and/or coordinators as the level says |
+| Severity goes up to another alerting level | ESCALATE: severity updated, new due date, notifications again |
+| Severity goes down but still alerts | DE_ESCALATE: severity updated, no notification |
+| Severity goes to a level that auto-resolves | Resolves the active alert automatically |
 | Coordinator takes it | ACKNOWLEDGED, with a person responsible |
-| Coordinator registers an intervention | IN_INTERVENTION. Type, date (not in the future) and notes (≥ 10 characters) |
-| Coordinator resolves | RESOLVED, with a note (≥ 10 characters) |
-| Coordinator dismisses | DISMISSED, with a reason (≥ 10 characters). Not allowed if it has interventions |
-| Period closes | Active alerts become EXPIRED. Every alert stores whether the student passed |
+| Coordinator registers an intervention | IN_INTERVENTION. Type, channel, date (not in the future), participants, duration, outcome, causes, notes, optional commitments. «Referido» needs the destination; «Plan acordado» needs the next follow-up date; items marked «requiere nota» need notes (≥ 10 characters) |
+| Coordinator updates a commitment | Status MET, PARTIALLY_MET or NOT_MET, with history (`risk_commitment_updates`) |
+| Coordinator resolves | RESOLVED with a reason from the catalog (and a note if it requires one). «Compromisos cumplidos» is only allowed with no pending commitments |
+| Coordinator dismisses | DISMISSED with a reason (and a note if required). Not allowed if it has interventions |
+| Period closes | Active alerts become EXPIRED, pending commitments CANCELLED. Every alert stores whether the student passed |
 
-Each status change writes an `audit_logs` row with `entityType = 'risk_alert'`. An action not allowed in the current status answers 409.
+Each change writes a `risk_alert_events` row (timeline) and an `audit_logs` row with `entityType = 'risk_alert'`. An action not allowed in the current status answers 409. The inbox shows overdue alerts («Sin respuesta» when `response_due_at` passed without an intervention).
+
+### Attendance
+
+| Step | Description |
+|------|-------------|
+| 1 | The teacher opens the «Asistencia» tab of the group, picks a date and marks each student Presente, Falta, Tardanza or Justificada |
+| 2 | Saving replaces the session of that date. The date cannot be in the future, every student must be enrolled in the group, and a CLOSED period is read-only |
+| 3 | CSV import (`código,fecha,estado`, comma or semicolon, up to 2 MB): every row is validated first; any error rejects the whole file and lists every error |
+| 4 | The affected students are reevaluated |
+
+### Daily job
+
+Runs once per day (checked every hour; `system_settings.risk_last_daily_run_at`). Reevaluates the enrollments whose indicators change with time alone (an evaluation became overdue, attendance recorded, a windowed criterion's window moved) and sends `RISK_FOLLOW_UP` reminders for commitments due and follow-up dates reached, to the coordinator assigned to the alert or, if none, to the coordinators of the student's career. ADMIN can run it with `POST /daily-job/run`.
+
+### Explanation
+
+Every assessment answers «¿Cómo se calculó?»: the criteria that fired with their points (the ones not counted by the band rule shown apart), the sum and cap, the band and floors that set the severity, the evidence, and the config version. Under MODEL it shows the contribution of each indicator instead of points. Teachers see it for their groups (drawer from the «Riesgo» tab); coordinators in the alert detail.
 
 ### Predictive model (7.0)
 
-The admin trains a logistic regression with closed periods and tests it on a later one. A version can be activated only if its AUC beats the rules and beats the «average below the passing grade» rule by 0.05, and the false-negative rate differs by at most 10 points between careers. Activation affects the next evaluations; use the reevaluation to apply it to the current period.
+The admin trains a logistic regression with closed periods and tests it on a later one. A version can be activated only if its AUC beats the risk index and the «average below the passing grade» rule by 0.05, and the false-negative rate differs by at most 10 points between careers. P-07 shows the calibration as a chart and a table and the coefficients in plain words. Activation affects the next evaluations; use the reevaluation to apply it to the current period.
 
-### Endpoints (`/api/early-warning`)
+### Effectiveness report
+
+Median days to first intervention, alerts attended within the response deadline, commitments fulfilled, dismissals by reason, interventions by type and outcome, and pass rate by intervention type and outcome (descriptive, not causal). Filters by period and career.
+
+### Endpoints (`/api/early-warning`, `/api/attendance`)
 
 | Endpoint | Roles |
 |----------|-------|
 | `POST /reassess`, `GET /reassess/preview`, `GET /reassess/:jobId` | ADMIN |
 | `GET /alerts`, `GET /alerts/:id` | COORDINATOR (own careers), ADMIN |
-| `PATCH /alerts/:id/acknowledge`, `/resolve`, `/dismiss`, `POST /alerts/:id/interventions` | COORDINATOR (own careers) |
+| `PATCH /alerts/:id/acknowledge`, `/resolve`, `/dismiss`, `POST /alerts/:id/interventions`, `PATCH /commitments/:id` | COORDINATOR (own careers) |
 | `GET /groups/:groupId/risk` | TEACHER (own groups), ADMIN |
+| `GET /assessments/:id/explanation` | TEACHER (own groups), COORDINATOR (own careers), ADMIN |
+| `GET /reports/effectiveness`, `GET /catalogs`, `GET /config`, `GET /config/versions/:id` | COORDINATOR, ADMIN |
+| `PUT /config`, `POST /config/simulate`, `POST/PATCH/DELETE /catalogs/items[/:id]`, `POST /daily-job/run` | ADMIN |
 | `POST /periods/:periodId/expire-alerts` | ADMIN — repeats the last step of the period close if it failed |
 | `GET /models`, `POST /models/train`, `POST /models/:id/activate`, `/deactivate` | ADMIN |
 | `GET /coordinators`, `PUT /coordinators/:userId/careers` | ADMIN |
+| `GET /attendance/groups/:groupId`, `PUT /attendance/groups/:groupId/sessions`, `POST /attendance/groups/:groupId/import`, `DELETE /attendance/sessions/:id` | TEACHER (own groups), ADMIN |
 
 ### Frontend
 
 | Screen | Route |
 |--------|-------|
-| Group tab «Riesgo» (teacher) | `/mis-grupos/:groupId?tab=riesgo` |
+| Group tabs «Asistencia» and «Riesgo» (teacher) | `/mis-grupos/:groupId?tab=asistencia`, `?tab=riesgo` |
 | Alert inbox and detail | `/alertas-riesgo`, `/alertas-riesgo/:id` |
-| Parameters and reevaluation | `/configuracion`, tab «Alerta temprana» |
+| Risk configuration (P-06) | `/configuracion`, tab «Alerta temprana» (ADMIN); `/alertas-riesgo/configuracion` (read-only for COORDINATOR) |
+| Effectiveness report | `/alertas-riesgo/efectividad` |
+| Help «Cómo se calcula el riesgo» | `/alertas-riesgo/ayuda` |
 | Predictive model | `/alertas-riesgo/modelo` |
 | Coordinators by career | `/coordinadores` |
 
@@ -1085,7 +1130,7 @@ The admin trains a logistic regression with closed periods and tests it on a lat
 ## Not Implemented
 
 The following academic processes are **not** currently handled:
-- **Attendance tracking** — no attendance records
+- **Attendance beyond SATA** — attendance is recorded per group session for the early-warning system only; it does not affect grades or academic status
 - **Faculty workload / contracts** — no HR-related processes
 - **Library / resources** — no resource management
 - **Transfer credits** — no mechanism for external credit recognition

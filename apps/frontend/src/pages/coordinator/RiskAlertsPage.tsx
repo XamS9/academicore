@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link as RouterLink, useNavigate } from "react-router-dom";
+import Button from "@mui/material/Button";
+import Checkbox from "@mui/material/Checkbox";
+import FormControlLabel from "@mui/material/FormControlLabel";
 import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
 import Link from "@mui/material/Link";
@@ -7,10 +10,12 @@ import MenuItem from "@mui/material/MenuItem";
 import TablePagination from "@mui/material/TablePagination";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
-import RiskLevelChip from "../../components/early-warning/RiskLevelChip";
+import OverdueChip from "../../components/early-warning/OverdueChip";
+import SeverityChip from "../../components/early-warning/SeverityChip";
 import {
-  formatProbability,
+  formatDate,
   formatRequired,
+  formatScore,
   STATUS_LABELS,
 } from "../../components/early-warning/format";
 import { DataTable, type Column } from "../../components/ui/DataTable";
@@ -26,17 +31,33 @@ import { useAuth } from "../../store/auth.context";
 interface Filters {
   careerId: string;
   academicPeriodId: string;
-  level: string;
+  severity: string;
   status: string;
   search: string;
+  responseOverdue: boolean;
+  followUpOverdue: boolean;
+  commitmentOverdue: boolean;
 }
 
-const DEFAULT_FILTERS: Filters = { careerId: "", academicPeriodId: "", level: "", status: "ACTIVE", search: "" };
+const DEFAULT_FILTERS: Filters = {
+  careerId: "",
+  academicPeriodId: "",
+  severity: "",
+  status: "ACTIVE",
+  search: "",
+  responseOverdue: false,
+  followUpOverdue: false,
+  commitmentOverdue: false,
+};
 const DAY = 86_400_000;
 
 function readFilters(key: string): Filters {
   try {
-    return { ...DEFAULT_FILTERS, ...JSON.parse(localStorage.getItem(key) ?? "{}") };
+    // Only known keys: older versions stored other filters (e.g. «level»).
+    const saved = JSON.parse(localStorage.getItem(key) ?? "{}") as Record<string, unknown>;
+    return Object.fromEntries(
+      Object.entries(DEFAULT_FILTERS).map(([k, v]) => [k, typeof saved[k] === typeof v ? saved[k] : v]),
+    ) as unknown as Filters;
   } catch {
     return DEFAULT_FILTERS;
   }
@@ -79,7 +100,11 @@ export default function RiskAlertsPage() {
     let current = true;
     setLoading(true);
     setError(null);
-    const params = Object.fromEntries(Object.entries(filters).filter(([, v]) => v !== ""));
+    const params = Object.fromEntries(
+      Object.entries(filters)
+        .filter(([, v]) => v !== "" && v !== false)
+        .map(([k, v]) => [k, String(v)]),
+    );
     earlyWarningService
       .listAlerts({ ...params, page: page + 1, pageSize })
       .then((r) => current && setList(r))
@@ -132,11 +157,49 @@ export default function RiskAlertsPage() {
           </>
         ),
     },
-    { key: "level", label: "Nivel", render: (a) => <RiskLevelChip level={a.level} /> },
-    { key: "probability", label: "Probabilidad", render: (a) => formatProbability(a.probability) },
+    { key: "severity", label: "Gravedad", render: (a) => <SeverityChip severity={a.severity} /> },
+    {
+      key: "score",
+      label: "Índice / prob.",
+      render: (a) => (
+        <span title={a.method === "MODEL" ? "Probabilidad de reprobar (modelo)" : "Índice de riesgo: suma de puntos de los criterios"}>
+          {formatScore(a.method, a.score)}
+        </span>
+      ),
+    },
+    {
+      key: "factor",
+      label: "Factor principal",
+      render: (a) => <Typography variant="body2" sx={{ maxWidth: 240 }}>{a.factors[0]?.text ?? "—"}</Typography>,
+    },
     { key: "required", label: "Nota requerida", render: (a) => formatRequired(a.requiredAvgRemaining) },
-    { key: "status", label: "Estado", render: (a) => STATUS_LABELS[a.status] },
+    {
+      key: "status",
+      label: "Estado",
+      render: (a) => (
+        <>
+          {STATUS_LABELS[a.status]}
+          {a.responseOverdue && <OverdueChip label="Sin respuesta" />}
+        </>
+      ),
+    },
     { key: "assignee", label: "Responsable", render: (a) => a.assignee?.name ?? "Sin asignar" },
+    {
+      key: "followUp",
+      label: "Seguimiento",
+      render: (a) => (
+        <>
+          {a.nextFollowUpOn ? formatDate(a.nextFollowUpOn) : "—"}
+          {a.followUpOverdue && <OverdueChip />}
+          {a.pendingCommitments > 0 && (
+            <Typography variant="caption" color="text.secondary" display="block">
+              {a.pendingCommitments} compromisos pendientes
+              {a.overdueCommitments > 0 && <OverdueChip label={`${a.overdueCommitments} vencidos`} />}
+            </Typography>
+          )}
+        </>
+      ),
+    },
     { key: "days", label: "Días abierta", render: (a) => daysOpen(a) },
   ];
 
@@ -148,7 +211,8 @@ export default function RiskAlertsPage() {
         Alertas de riesgo académico
       </Typography>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
-        Materias que un estudiante va camino de reprobar, primero las de mayor riesgo.
+        Materias que un estudiante va camino de reprobar: primero las más graves, luego las que esperan respuesta y las de
+        mayor índice.
         {currentUser?.role === "ADMIN" && " Como administrador puede consultarlas; las atiende el coordinador de la carrera."}
       </Typography>
 
@@ -166,17 +230,23 @@ export default function RiskAlertsPage() {
               <MenuItem value="">Todos</MenuItem>
               {periods.map((p) => <MenuItem key={p.id} value={p.id}>{p.name}</MenuItem>)}
             </TextField>
-            <TextField select size="small" label="Nivel" value={filters.level} onChange={(e) => change({ level: e.target.value })} sx={{ minWidth: 120 }}>
-              <MenuItem value="">Todos</MenuItem>
-              <MenuItem value="HIGH">ALTO</MenuItem>
-              <MenuItem value="MEDIUM">MEDIO</MenuItem>
-              <MenuItem value="LOW">BAJO</MenuItem>
+            <TextField select size="small" label="Gravedad" value={list?.severities.some((l) => l.code === filters.severity) ? filters.severity : ""} onChange={(e) => change({ severity: e.target.value })} sx={{ minWidth: 130 }}>
+              <MenuItem value="">Todas</MenuItem>
+              {list?.severities.map((l) => <MenuItem key={l.code} value={l.code}>{l.name}</MenuItem>)}
             </TextField>
             <TextField select size="small" label="Estado" value={filters.status} onChange={(e) => change({ status: e.target.value })} sx={{ minWidth: 160 }}>
               <MenuItem value="ACTIVE">Activas</MenuItem>
               <MenuItem value="ALL">Todas</MenuItem>
               {Object.entries(STATUS_LABELS).map(([value, label]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
             </TextField>
+          </Box>
+          <Box sx={{ display: "flex", gap: 1, mb: 2, flexWrap: "wrap", alignItems: "center" }}>
+            <FormControlLabel control={<Checkbox size="small" checked={filters.responseOverdue} onChange={(e) => change({ responseOverdue: e.target.checked })} />} label="Respuesta vencida" />
+            <FormControlLabel control={<Checkbox size="small" checked={filters.followUpOverdue} onChange={(e) => change({ followUpOverdue: e.target.checked })} />} label="Seguimiento vencido" />
+            <FormControlLabel control={<Checkbox size="small" checked={filters.commitmentOverdue} onChange={(e) => change({ commitmentOverdue: e.target.checked })} />} label="Compromisos vencidos" />
+            <Box sx={{ flex: 1 }} />
+            <Button size="small" component={RouterLink} to="/alertas-riesgo/efectividad">Efectividad</Button>
+            <Button size="small" component={RouterLink} to="/alertas-riesgo/ayuda">Cómo se calcula</Button>
           </Box>
 
           {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}

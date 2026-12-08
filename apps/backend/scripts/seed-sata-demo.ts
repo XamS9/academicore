@@ -8,13 +8,14 @@
  *
  * Nothing is inserted into the SATA tables directly. Grades are written one evaluation at a
  * time, each followed by the real engine (CE1), and coordinator actions go through the real
- * alert and intervention services. Levels, factors, trajectories, notifications and audit
+ * alert and intervention services. Severities, criteria, trajectories, notifications and audit
  * rows are therefore exactly what the application would produce.
  *
  * What it leaves, in period 2026-1 unless noted:
- *   BD101 group «SATA-DEMO» (prof.garcia, ISC): one student per alert status — OPEN high and
- *     medium, ACKNOWLEDGED, IN_INTERVENTION, RESOLVED by the coordinator, DISMISSED,
- *     RESOLVED automatically after recovering — plus students at low risk.
+ *   BD101 group «SATA-DEMO» (prof.garcia, ISC): one student per alert status — OPEN Crítico and
+ *     Alto (absences), ACKNOWLEDGED, IN_INTERVENTION (with causes and commitments, one met),
+ *     RESOLVED by the coordinator, DISMISSED, RESOLVED automatically after recovering — plus
+ *     students at low risk, and 8 class sessions of attendance.
  *   RED101 group «SATA-DEMO» (prof.garcia, ISC): only 10 % graded, so evidence is insufficient.
  *   ADM110 group «SATA-DEMO» (prof.lopez, LAE): an OPEN alert that only the admin sees.
  *   Period «Demo SATA 2026-V», closed: an alert in intervention that expired with the close.
@@ -40,12 +41,23 @@ const DAY = 86_400_000;
 const daysFromNow = (days: number) => new Date(Date.now() + days * DAY);
 const dateOnly = (d: Date) => d.toISOString().slice(0, 10);
 
-type InterventionType = "MEETING" | "TUTORING" | "MESSAGE" | "LOAD_ADJUSTMENT" | "REFERRAL" | "OTHER";
+/** Catalog codes (risk_catalog_items); see the migration for the full lists. */
 type Step =
   | { do: "acknowledge" }
-  | { do: "intervene"; type: InterventionType; daysAgo: number; notes: string }
-  | { do: "resolve"; note: string }
-  | { do: "dismiss"; reason: string };
+  | {
+      do: "intervene";
+      type: string;
+      outcome: string;
+      channel?: string;
+      causes?: string[];
+      daysAgo: number;
+      notes: string;
+      /** Days from today; required by PLAN_AGREED and FOLLOW_UP_PENDING. */
+      nextFollowUp?: number;
+      commitments?: { type: string; dueIn: number; met?: boolean }[];
+    }
+  | { do: "resolve"; reason: string; note?: string }
+  | { do: "dismiss"; reason: string; note?: string };
 
 interface DemoStudent {
   first: string;
@@ -55,6 +67,8 @@ interface DemoStudent {
   scores: number[];
   /** Evaluations (by index) with no submission: they count as missed once due. */
   missed?: number[];
+  /** Absent at the last N of the group's class sessions (attendance tab). */
+  absences?: number;
   /** Coordinator actions, after the grades. */
   steps?: Step[];
   /** What the run must leave, checked at the end. */
@@ -82,38 +96,50 @@ const OPEN_GROUPS: DemoGroup[] = [
     teacher: "prof.garcia@academicore.com",
     evaluations: PARTIALS,
     students: [
-      { first: "Valeria", last: "Ríos", career: "ISC", scores: [38, 30, 25], expect: "OPEN HIGH" },
-      { first: "Mateo", last: "Herrera", career: "ISC", scores: [33, 66, 68], expect: "OPEN MEDIUM" },
+      { first: "Valeria", last: "Ríos", career: "ISC", scores: [38, 30, 25], expect: "OPEN CRITICO" },
+      { first: "Mateo", last: "Herrera", career: "ISC", scores: [33, 66, 68], absences: 3, expect: "OPEN ALTO" },
       {
         first: "Camila", last: "Torres", career: "ISC", scores: [52, 41, 36],
         steps: [{ do: "acknowledge" }],
-        expect: "ACKNOWLEDGED HIGH",
+        expect: "ACKNOWLEDGED",
       },
       {
-        first: "Diego", last: "Navarro", career: "ISC", scores: [48, 39], missed: [2],
+        first: "Diego", last: "Navarro", career: "ISC", scores: [48, 39], missed: [2], absences: 3,
         steps: [
           { do: "acknowledge" },
-          { do: "intervene", type: "MEETING", daysAgo: 18, notes: "Reunión con el estudiante: trabaja medio tiempo y no entregó el proyecto." },
-          { do: "intervene", type: "TUTORING", daysAgo: 10, notes: "Tutoría semanal con el monitor de Base de Datos, martes y jueves." },
+          {
+            do: "intervene", type: "MEETING", outcome: "PLAN_AGREED", channel: "IN_PERSON", daysAgo: 18,
+            causes: ["WORK_SCHEDULE", "MISSING_WORK"], nextFollowUp: -4,
+            notes: "Trabaja medio tiempo y no entregó el proyecto. Acordamos un plan de entregas.",
+            commitments: [
+              { type: "SUBMIT_PENDING_WORK", dueIn: -8, met: true },
+              { type: "ATTEND_TUTORING", dueIn: -2 },
+            ],
+          },
+          {
+            do: "intervene", type: "TUTORING", outcome: "FOLLOW_UP_PENDING", channel: "IN_PERSON", daysAgo: 10,
+            causes: ["ACADEMIC_DIFFICULTY"], nextFollowUp: 5,
+            notes: "Tutoría semanal con el monitor de Base de Datos, martes y jueves.",
+          },
         ],
-        expect: "IN_INTERVENTION HIGH",
+        expect: "IN_INTERVENTION",
       },
       {
         first: "Lucía", last: "Fernández", career: "ISC", scores: [55, 47, 44],
         steps: [
-          { do: "intervene", type: "MESSAGE", daysAgo: 16, notes: "Mensaje con el plan de recuperación y los horarios de asesoría." },
-          { do: "resolve", note: "Asiste a asesorías y presentará el examen final con el material de repaso." },
+          { do: "intervene", type: "MESSAGE", outcome: "NO_ACTION_NEEDED", channel: "IN_APP", daysAgo: 16, causes: ["ACADEMIC_DIFFICULTY"], notes: "Mensaje con el plan de recuperación y los horarios de asesoría." },
+          { do: "resolve", reason: "PLAN_IN_PROGRESS", note: "Asiste a asesorías y presentará el examen final con el material de repaso." },
         ],
         expect: "RESOLVED",
       },
       {
-        first: "Andrés", last: "Molina", career: "ISC", scores: [60, 50, 46],
-        steps: [{ do: "dismiss", reason: "Incapacidad médica justificada; el profesor reprogramó sus evaluaciones." }],
+        first: "Andrés", last: "Molina", career: "ISC", scores: [58, 48, 40],
+        steps: [{ do: "dismiss", reason: "JUSTIFIED_SITUATION", note: "Incapacidad médica justificada; el profesor reprogramó sus evaluaciones." }],
         expect: "DISMISSED",
       },
-      { first: "Sofía", last: "Castillo", career: "ISC", scores: [30, 92, 96], expect: "RESOLVED (automatic)" },
-      { first: "Gabriel", last: "Ortiz", career: "ISC", scores: [88, 92, 85], expect: "LOW, no alert" },
-      { first: "Elena", last: "Vargas", career: "ISC", scores: [79, 76, 84], expect: "LOW, no alert" },
+      { first: "Sofía", last: "Castillo", career: "ISC", scores: [25, 40, 100], expect: "RESOLVED (automatic)" },
+      { first: "Gabriel", last: "Ortiz", career: "ISC", scores: [88, 92, 85], expect: "BAJO, no alert" },
+      { first: "Elena", last: "Vargas", career: "ISC", scores: [79, 76, 84], absences: 1, expect: "BAJO, no alert" },
     ],
   },
   {
@@ -134,7 +160,7 @@ const OPEN_GROUPS: DemoGroup[] = [
     teacher: "prof.lopez@academicore.com",
     evaluations: PARTIALS,
     students: [
-      { first: "Paula", last: "Medina", career: "LAE", scores: [45, 34, 31], expect: "OPEN HIGH (LAE, admin only)" },
+      { first: "Paula", last: "Medina", career: "LAE", scores: [45, 34, 31], expect: "OPEN CRITICO (LAE, admin only)" },
     ],
   },
 ];
@@ -152,11 +178,15 @@ const CLOSED_GROUP: DemoGroup = {
     {
       first: "Ricardo", last: "Peña", career: "ISC", scores: [42, 38, 45],
       steps: [
-        { do: "intervene", type: "TUTORING", daysAgo: 140, notes: "Tutoría de álgebra dos veces por semana hasta el final." },
+        {
+          do: "intervene", type: "TUTORING", outcome: "PLAN_AGREED", daysAgo: 140, nextFollowUp: -130,
+          causes: ["ACADEMIC_DIFFICULTY"], notes: "Tutoría de álgebra dos veces por semana hasta el final.",
+          commitments: [{ type: "ATTEND_TUTORING", dueIn: -125 }],
+        },
       ],
       expect: "EXPIRED (failed)",
     },
-    { first: "Isabel", last: "Romero", career: "ISC", scores: [81, 85, 88], expect: "LOW, no alert" },
+    { first: "Isabel", last: "Romero", career: "ISC", scores: [81, 85, 88], expect: "BAJO, no alert" },
   ],
 };
 
@@ -166,14 +196,21 @@ const slug = (s: string) =>
 async function clean() {
   await prisma.$transaction(
     async (tx) => {
-      const users = `SELECT id FROM users WHERE email LIKE '%${EMAIL_SUFFIX}'`;
+      // Only demo users: another student may share the e-mail suffix (e.g. manual tests).
+      const users = `SELECT id FROM users WHERE email LIKE '%${EMAIL_SUFFIX}' AND id NOT IN (SELECT user_id FROM students WHERE student_code NOT LIKE '${CODE_PREFIX}%')`;
       const students = `SELECT id FROM students WHERE student_code LIKE '${CODE_PREFIX}%'`;
       const periods = `SELECT id FROM academic_periods WHERE name = '${CLOSED_PERIOD}'`;
       const groups = `SELECT id FROM groups WHERE group_code = '${GROUP_CODE}' OR academic_period_id IN (${periods})`;
       const alerts = `SELECT id FROM risk_alerts WHERE student_id IN (${students})`;
       for (const sql of [
         `DELETE FROM notifications WHERE related_entity_id IN (${alerts}) OR related_entity_id IN (${groups}) OR user_id IN (${users})`,
+        `DELETE FROM risk_commitment_updates WHERE commitment_id IN (SELECT id FROM risk_commitments WHERE alert_id IN (${alerts}))`,
+        `DELETE FROM risk_commitments WHERE alert_id IN (${alerts})`,
+        `DELETE FROM risk_intervention_causes WHERE intervention_id IN (SELECT id FROM risk_interventions WHERE alert_id IN (${alerts}))`,
         `DELETE FROM risk_interventions WHERE alert_id IN (${alerts})`,
+        `DELETE FROM risk_alert_events WHERE alert_id IN (${alerts})`,
+        `DELETE FROM attendance_records WHERE student_id IN (${students})`,
+        `DELETE FROM attendance_sessions WHERE group_id IN (${groups})`,
         `DELETE FROM risk_alerts WHERE student_id IN (${students})`,
         `DELETE FROM risk_assessments WHERE student_id IN (${students})`,
         `DELETE FROM academic_records WHERE student_id IN (${students})`,
@@ -186,7 +223,7 @@ async function clean() {
         `DELETE FROM academic_periods WHERE name = '${CLOSED_PERIOD}'`,
         `DELETE FROM students WHERE student_code LIKE '${CODE_PREFIX}%'`,
         `DELETE FROM user_roles WHERE user_id IN (${users})`,
-        `DELETE FROM users WHERE email LIKE '%${EMAIL_SUFFIX}'`,
+        `DELETE FROM users WHERE id IN (${users})`,
       ]) {
         await tx.$executeRawUnsafe(sql);
       }
@@ -230,6 +267,14 @@ async function main() {
   const openPeriod = await prisma.academicPeriod.findFirst({ where: { name: OPEN_PERIOD } });
   if (openPeriod?.status !== "OPEN") throw new Error(`Period ${OPEN_PERIOD} must exist and be OPEN.`);
 
+  const catalog = new Map(
+    (await prisma.riskCatalogItem.findMany()).map((i) => [`${i.catalog}.${i.code}`, i.id]),
+  );
+  const itemId = (name: string, code: string) => {
+    const id = catalog.get(`${name}.${code}`);
+    if (!id) throw new Error(`Catalog item ${name}.${code} not found; run the migrations.`);
+    return id;
+  };
   let serial = 0;
   const results: { name: string; studentId: string; groupId: string; expect: string }[] = [];
 
@@ -304,6 +349,23 @@ async function main() {
         });
       }
 
+      // Class sessions twice a week over the last 4 weeks (open periods only).
+      if (group.evaluations.some((e) => e.due > 0)) {
+        const sessions = [-27, -24, -20, -17, -13, -10, -6, -3];
+        for (const [i, offset] of sessions.entries()) {
+          const sessionDate = new Date(`${dateOnly(daysFromNow(offset))}T00:00:00Z`);
+          const session = await prisma.attendanceSession.upsert({
+            where: { groupId_sessionDate: { groupId: row.id, sessionDate } },
+            create: { groupId: row.id, sessionDate, createdBy: teacherUser.id },
+            update: {},
+          });
+          const absent = i >= sessions.length - (s.absences ?? 0);
+          await prisma.attendanceRecord.create({
+            data: { sessionId: session.id, studentId: student.id, status: absent ? "ABSENT" : i === 2 && s.absences ? "LATE" : "PRESENT" },
+          });
+        }
+      }
+
       // One grade at a time, two days after its due date, then the engine (CE1).
       for (const [i, score] of s.scores.entries()) {
         if (s.missed?.includes(i)) continue;
@@ -326,14 +388,41 @@ async function main() {
         });
         if (!alert) throw new Error(`${s.first} ${s.last} has no alert; adjust the scores.`);
         if (step.do === "acknowledge") await alertsService.acknowledge(alert.id, coordinator);
-        if (step.do === "resolve") await alertsService.resolve(alert.id, coordinator, step.note);
-        if (step.do === "dismiss") await alertsService.dismiss(alert.id, coordinator, step.reason);
+        if (step.do === "resolve") {
+          await alertsService.resolve(alert.id, coordinator, itemId("RESOLVE_REASON", step.reason), step.note ?? null);
+        }
+        if (step.do === "dismiss") {
+          await alertsService.dismiss(alert.id, coordinator, itemId("DISMISS_REASON", step.reason), step.note ?? null);
+        }
         if (step.do === "intervene") {
           await interventionsService.create(
             alert.id,
-            { type: step.type, performedOn: dateOnly(daysFromNow(-step.daysAgo)), notes: step.notes },
+            {
+              typeId: itemId("INTERVENTION_TYPE", step.type),
+              outcomeId: itemId("INTERVENTION_OUTCOME", step.outcome),
+              channelId: step.channel ? itemId("INTERVENTION_CHANNEL", step.channel) : null,
+              causeIds: (step.causes ?? []).map((c) => itemId("CAUSE_CATEGORY", c)),
+              participants: ["STUDENT"],
+              durationMinutes: 30,
+              nextFollowUpOn: step.nextFollowUp === undefined ? null : dateOnly(daysFromNow(step.nextFollowUp)),
+              performedOn: dateOnly(daysFromNow(-step.daysAgo)),
+              notes: step.notes,
+              commitments: (step.commitments ?? []).map((c) => ({
+                typeId: itemId("COMMITMENT_TYPE", c.type),
+                responsible: "STUDENT" as const,
+                dueOn: dateOnly(daysFromNow(c.dueIn)),
+              })),
+            },
             coordinator,
           );
+          for (const c of step.commitments ?? []) {
+            if (!c.met) continue;
+            const created = await prisma.riskCommitment.findFirstOrThrow({
+              where: { alertId: alert.id, type: { code: c.type } },
+              orderBy: { createdAt: "desc" },
+            });
+            await interventionsService.updateCommitment(created.id, { status: "MET", note: "Entregó lo pendiente." }, coordinator);
+          }
         }
       }
       results.push({ name: `${s.first} ${s.last}`, studentId: student.id, groupId: row.id, expect: s.expect });
@@ -359,17 +448,21 @@ async function main() {
   for (const r of results) {
     const latest = await prisma.riskAssessment.findFirst({
       where: { studentId: r.studentId, groupId: r.groupId, isLatest: true },
+      include: { severity: true },
     });
     const alert = await prisma.riskAlert.findFirst({
       where: { studentId: r.studentId, groupId: r.groupId },
       orderBy: { openedAt: "desc" },
+      include: { severity: true },
     });
-    const level = latest ? (latest.sufficientEvidence ? latest.level : "insufficient evidence") : "not assessed";
-    const p = latest ? `${Math.round(Number(latest.probability) * 100)} %` : "";
-    const got = alert ? `${alert.status} ${alert.level}` : "no alert";
-    const ok = matches(r.expect, level, alert?.status ?? null, alert?.level ?? null);
+    const level = latest
+      ? latest.sufficientEvidence || latest.forcedAlert ? latest.severity.code : "insufficient evidence"
+      : "not assessed";
+    const p = latest ? `${Math.round(Number(latest.riskIndex))}/100` : "";
+    const got = alert ? `${alert.status} ${alert.severity.code}` : "no alert";
+    const ok = matches(r.expect, level, alert?.status ?? null, alert?.severity.code ?? null);
     if (!ok) mismatches += 1;
-    console.log(`${ok ? "  " : "✗ "}${r.name.padEnd(18)} ${level.padEnd(22)} ${p.padStart(5)}  ${got.padEnd(24)} expected ${r.expect}`);
+    console.log(`${ok ? "  " : "✗ "}${r.name.padEnd(18)} ${level.padEnd(22)} ${p.padStart(7)}  ${got.padEnd(24)} expected ${r.expect}`);
   }
   console.log(
     `\nCoordinator: coord.sistemas@academicore.com / coord123 · Teacher: prof.garcia@academicore.com / teacher123` +
@@ -382,7 +475,7 @@ async function main() {
 
 function matches(expect: string, level: string, status: string | null, alertLevel: string | null): boolean {
   if (expect.startsWith("insufficient")) return level === "insufficient evidence" && !status;
-  if (expect.startsWith("LOW")) return level === "LOW" && !status;
+  if (expect.startsWith("BAJO") || expect.startsWith("MODERADO")) return level === expect.split(",")[0] && !status;
   const [wantStatus, wantLevel] = expect.split(" ");
   if (status !== wantStatus) return false;
   return !wantLevel || wantLevel.startsWith("(") || wantLevel === alertLevel;

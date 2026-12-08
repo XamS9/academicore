@@ -13,13 +13,15 @@ import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
+import Link from "@mui/material/Link";
+import { ExplanationDrawer } from "../../../components/early-warning/ExplanationPanel";
 import HelpTip from "../../../components/early-warning/HelpTip";
-import RiskLevelChip from "../../../components/early-warning/RiskLevelChip";
+import SeverityChip from "../../../components/early-warning/SeverityChip";
 import {
   formatGrade,
   formatPercent,
-  formatProbability,
   formatRequired,
+  formatScore,
 } from "../../../components/early-warning/format";
 import { getApiErrorMessage } from "../../../services/api";
 import {
@@ -28,12 +30,13 @@ import {
   type GroupRiskStudent,
 } from "../../../services/early-warning.service";
 
-type Filter = "ALL" | "HIGH" | "MEDIUM" | "LOW" | "NONE";
+/** "ALL", "NONE" (no evidence) or a severity code. */
+type Filter = string;
 
 const COLUMNS = [
   { label: "Estudiante" },
-  { label: "Riesgo de reprobar", help: "Nivel según la probabilidad de reprobar esta materia con lo calificado hasta ahora." },
-  { label: "Probabilidad", help: "Probabilidad estimada de reprobar la materia." },
+  { label: "Gravedad", help: "Nivel de gravedad según los criterios que se cumplen con lo calificado y registrado hasta ahora." },
+  { label: "Índice / probabilidad", help: "Índice de riesgo: suma de los puntos de los criterios, máximo 100. Si hay un modelo activo, probabilidad de reprobar." },
   { label: "Calificado", help: "Parte del peso total de la materia que ya tiene nota." },
   { label: "Promedio", help: "Promedio de lo calificado, llevado a la escala de 0 a 100." },
   { label: "Nota requerida", help: "Promedio que necesita en lo que falta para alcanzar la nota mínima." },
@@ -41,14 +44,15 @@ const COLUMNS = [
   { label: "Factores" },
 ];
 
-const filterOf = (s: GroupRiskStudent): Filter =>
-  s.assessment?.sufficientEvidence ? s.assessment.level : "NONE";
+const relevant = (a: GroupRiskStudent["assessment"]) => !!a && (a.sufficientEvidence || a.forcedAlert);
+const filterOf = (s: GroupRiskStudent): Filter => (relevant(s.assessment) ? s.assessment!.severity.code : "NONE");
 
 /** P-01 — Panel «Riesgo» del grupo. The teacher only consults. */
 export default function GroupRiskPanel({ groupId }: { groupId: string }) {
   const [risk, setRisk] = useState<GroupRisk | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>("ALL");
+  const [explained, setExplained] = useState<{ id: string; name: string } | null>(null);
 
   const load = useCallback(() => {
     setError(null);
@@ -75,6 +79,9 @@ export default function GroupRiskPanel({ groupId }: { groupId: string }) {
   }
 
   const students = risk.students.filter((s) => filter === "ALL" || filterOf(s) === filter);
+  // Levels present in the group, most severe first, for the filter.
+  const levels = [...new Map(risk.students.flatMap((s) => (s.assessment ? [[s.assessment.severity.code, s.assessment.severity] as const] : []))).values()]
+    .sort((a, b) => (b.rank ?? 0) - (a.rank ?? 0));
 
   return (
     <Box>
@@ -85,21 +92,19 @@ export default function GroupRiskPanel({ groupId }: { groupId: string }) {
       )}
       <Box sx={{ display: "flex", justifyContent: "space-between", gap: 2, mb: 2, flexWrap: "wrap" }}>
         <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 640 }}>
-          Estimación del riesgo de reprobar esta materia. Se actualiza con cada calificación guardada y no cambia la
-          inscripción ni el estado del estudiante.
+          Riesgo de reprobar esta materia según los criterios configurados (notas, entregas y asistencia). Se actualiza con
+          cada calificación o asistencia guardada y no cambia la inscripción ni el estado del estudiante.
         </Typography>
         <TextField
           select
           size="small"
-          label="Nivel"
+          label="Gravedad"
           value={filter}
-          onChange={(e) => setFilter(e.target.value as Filter)}
+          onChange={(e) => setFilter(e.target.value)}
           sx={{ minWidth: 160 }}
         >
-          <MenuItem value="ALL">Todos</MenuItem>
-          <MenuItem value="HIGH">ALTO</MenuItem>
-          <MenuItem value="MEDIUM">MEDIO</MenuItem>
-          <MenuItem value="LOW">BAJO</MenuItem>
+          <MenuItem value="ALL">Todas</MenuItem>
+          {levels.map((l) => <MenuItem key={l.code} value={l.code}>{l.name}</MenuItem>)}
           <MenuItem value="NONE">Sin evidencia</MenuItem>
         </TextField>
       </Box>
@@ -125,17 +130,25 @@ export default function GroupRiskPanel({ groupId }: { groupId: string }) {
                   <Typography variant="caption" color="text.secondary">{s.studentCode}</Typography>
                 </TableCell>
                 <TableCell>
-                  <RiskLevelChip level={a?.sufficientEvidence ? a.level : null} />
+                  <SeverityChip severity={relevant(a) ? a!.severity : null} />
                 </TableCell>
-                <TableCell>{a?.sufficientEvidence ? formatProbability(a.probability) : "—"}</TableCell>
+                <TableCell>
+                  {a ? (
+                    <Link component="button" variant="body2" onClick={() => setExplained({ id: a.id, name: s.name })} aria-label={`¿Cómo se calculó? ${s.name}`}>
+                      {formatScore(a.method, a.score)}
+                    </Link>
+                  ) : (
+                    "—"
+                  )}
+                </TableCell>
                 <TableCell>{a ? formatPercent(a.gradedWeightPct) : "—"}</TableCell>
                 <TableCell>{formatGrade(a?.currentAvg ?? null)}</TableCell>
                 <TableCell>{formatRequired(a?.requiredAvgRemaining ?? null)}</TableCell>
                 <TableCell>{formatGrade(a?.projectedGrade ?? null)}</TableCell>
                 <TableCell sx={{ minWidth: 260 }}>
-                  {a?.sufficientEvidence ? (
+                  {relevant(a) ? (
                     <Box component="ul" sx={{ m: 0, pl: 2, listStyle: "disc" }}>
-                      {a.factors.map((f) => (
+                      {a!.factors.map((f) => (
                         <Typography key={f.code} component="li" variant="body2">{f.text}</Typography>
                       ))}
                     </Box>
@@ -163,6 +176,10 @@ export default function GroupRiskPanel({ groupId }: { groupId: string }) {
           </TableBody>
         </Table>
       </TableContainer>
+      <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>
+        Haga clic en el índice para ver cómo se calculó.
+      </Typography>
+      <ExplanationDrawer assessmentId={explained?.id ?? null} title={explained?.name} onClose={() => setExplained(null)} />
     </Box>
   );
 }

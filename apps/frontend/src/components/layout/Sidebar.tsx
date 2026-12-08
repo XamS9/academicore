@@ -1,3 +1,6 @@
+import TuneIcon from "@mui/icons-material/Tune";
+import HelpOutlineIcon from "@mui/icons-material/HelpOutline";
+import QueryStatsIcon from "@mui/icons-material/QueryStats";
 import React, { useState } from "react";
 import Drawer from "@mui/material/Drawer";
 import List from "@mui/material/List";
@@ -127,9 +130,24 @@ const navByRole: Record<Role, NavEntry[]> = {
           icon: <NotificationsActiveIcon />,
         },
         {
+          label: "Efectividad",
+          path: "/alertas-riesgo/efectividad",
+          icon: <QueryStatsIcon />,
+        },
+        {
+          label: "Configuración de riesgo",
+          path: "/alertas-riesgo/configuracion",
+          icon: <TuneIcon />,
+        },
+        {
           label: "Modelo predictivo",
           path: "/alertas-riesgo/modelo",
           icon: <InsightsIcon />,
+        },
+        {
+          label: "Cómo se calcula",
+          path: "/alertas-riesgo/ayuda",
+          icon: <HelpOutlineIcon />,
         },
         {
           label: "Coordinadores",
@@ -177,6 +195,9 @@ const navByRole: Record<Role, NavEntry[]> = {
       path: "/alertas-riesgo",
       icon: <NotificationsActiveIcon />,
     },
+    { label: "Efectividad", path: "/alertas-riesgo/efectividad", icon: <QueryStatsIcon /> },
+    { label: "Configuración de riesgo", path: "/alertas-riesgo/configuracion", icon: <TuneIcon /> },
+    { label: "Cómo se calcula", path: "/alertas-riesgo/ayuda", icon: <HelpOutlineIcon /> },
     { label: "Anuncios", path: "/anuncios", icon: <CampaignIcon /> },
   ],
   STUDENT: [

@@ -3,6 +3,7 @@ import { app } from "./app";
 import { env } from "./config/env";
 import { prisma } from "./shared/prisma.client";
 import { runSeed } from "./shared/seed";
+import { startDailyJob } from "./modules/early-warning/followup/daily-job";
 
 async function bootstrap() {
   try {
@@ -21,6 +22,8 @@ async function bootstrap() {
     app.listen(env.PORT, () => {
       console.log(`Server running on http://localhost:${env.PORT}`);
     });
+    // SATA: overdue evaluations, attendance and follow-up reminders, once a day.
+    startDailyJob();
   } catch (error) {
     console.error("Failed to start server:", error);
     await prisma.$disconnect();

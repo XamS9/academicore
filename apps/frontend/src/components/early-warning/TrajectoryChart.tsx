@@ -18,8 +18,8 @@ import {
   YAxis,
 } from "recharts";
 import type { TrajectoryPoint } from "../../services/early-warning.service";
-import { formatDateTime, formatGrade, formatPercent, formatProbability } from "./format";
-import RiskLevelChip from "./RiskLevelChip";
+import { formatDateTime, formatGrade, formatPercent, formatScore } from "./format";
+import SeverityChip from "./SeverityChip";
 
 const SERIES = "#4f46e5";
 const INK = "#475569";
@@ -78,12 +78,12 @@ function Plot({
 interface Props {
   points: TrajectoryPoint[];
   passingGrade: number;
-  mediumThreshold: number;
-  highThreshold: number;
+  /** Bands of the levels that open alerts, drawn as reference lines. */
+  bands: { minIndex: number; name: string }[];
 }
 
 /** Trajectory of P-03, with a table view of the same data. */
-export default function TrajectoryChart({ points, passingGrade, mediumThreshold, highThreshold }: Props) {
+export default function TrajectoryChart({ points, passingGrade, bands }: Props) {
   const [asTable, setAsTable] = useState(false);
   const first = points[0];
   const last = points[points.length - 1];
@@ -103,7 +103,7 @@ export default function TrajectoryChart({ points, passingGrade, mediumThreshold,
           <Table size="small" stickyHeader aria-label="Evaluaciones de riesgo">
             <TableHead>
               <TableRow>
-                {["N.º", "Fecha", "Calificado", "Promedio", "Probabilidad", "Nivel"].map((h) => (
+                {["N.º", "Fecha", "Calificado", "Promedio", "Índice / probabilidad", "Gravedad"].map((h) => (
                   <TableCell key={h} sx={{ fontWeight: 700 }}>{h}</TableCell>
                 ))}
               </TableRow>
@@ -115,8 +115,8 @@ export default function TrajectoryChart({ points, passingGrade, mediumThreshold,
                   <TableCell>{formatDateTime(p.computedAt)}</TableCell>
                   <TableCell>{formatPercent(p.gradedWeightPct)}</TableCell>
                   <TableCell>{formatGrade(p.currentAvg)}</TableCell>
-                  <TableCell>{formatProbability(p.probability)}</TableCell>
-                  <TableCell><RiskLevelChip level={p.sufficientEvidence ? p.level : null} /></TableCell>
+                  <TableCell>{formatScore(p.method, p.score)}</TableCell>
+                  <TableCell><SeverityChip severity={p.severity} />{!p.sufficientEvidence && " · sin evidencia suficiente"}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
@@ -125,14 +125,11 @@ export default function TrajectoryChart({ points, passingGrade, mediumThreshold,
       ) : (
         <Box sx={{ display: "flex", gap: 3, flexWrap: "wrap" }}>
           <Plot
-            title="Probabilidad de reprobar (%)"
-            description={`Probabilidad de reprobar en ${points.length} evaluaciones, de ${formatProbability(first.probability)} a ${formatProbability(last.probability)}`}
-            data={series((p) => Math.round(p.probability * 100))}
-            unit=" %"
-            thresholds={[
-              { value: mediumThreshold * 100, label: "MEDIO" },
-              { value: highThreshold * 100, label: "ALTO" },
-            ]}
+            title={last.method === "MODEL" ? "Probabilidad de reprobar (%)" : "Índice de riesgo (0–100)"}
+            description={`Riesgo en ${points.length} evaluaciones, de ${formatScore(first.method, first.score)} a ${formatScore(last.method, last.score)}`}
+            data={series((p) => Math.round(p.score))}
+            unit={last.method === "MODEL" ? " %" : ""}
+            thresholds={bands.map((b) => ({ value: b.minIndex, label: b.name.toUpperCase() }))}
           />
           <Plot
             title="Promedio de lo calificado"

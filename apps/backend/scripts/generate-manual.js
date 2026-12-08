@@ -551,7 +551,7 @@ const PAGES = {
     {
       route: "/configuracion",
       label: "Configuración del Sistema",
-      desc: "Parámetros globales en pestañas: Académico (aprobatoria, máximo de materias, máx. créditos por materia, peso de evaluaciones, riesgo), Finanzas (costo por crédito, inscripción, mínimo de estudiantes por grupo, ciclos por año), Certificados (firmas en PDF) Alerta temprana (parámetros de riesgo y reevaluación del período) y Admisión (crear o editar motivos estándar de rechazo de documentos de inscripción: texto, código opcional, orden y activo). Se guardan con un solo botón «Guardar»; en Admisión cada motivo se guarda al confirmar en el diálogo.",
+      desc: "Parámetros globales en pestañas: Académico (aprobatoria, máximo de materias, máx. créditos por materia, peso de evaluaciones, riesgo), Finanzas (costo por crédito, inscripción, mínimo de estudiantes por grupo, ciclos por año), Certificados (firmas en PDF), Alerta temprana (criterios, niveles de gravedad, simulación y catálogos de la alerta temprana; con su propio «Guardar cambios») y Admisión (crear o editar motivos estándar de rechazo de documentos de inscripción: texto, código opcional, orden y activo). Se guardan con un solo botón «Guardar»; en Admisión cada motivo se guarda al confirmar en el diálogo.",
       extras: [
         {
           label: "Tab: Admisión",
@@ -562,11 +562,51 @@ const PAGES = {
           },
         },
         {
-          label: "Tab: Alerta temprana",
-          desc: "Activa la alerta temprana y define la evidencia mínima, los umbrales de riesgo MEDIO y ALTO y los créditos de referencia. «Reevaluar período» vuelve a estimar el riesgo de las materias inscritas después de cambiar los parámetros o el modelo: pide confirmación con el número de inscripciones, muestra el avance y termina con un resumen de cambios de nivel y alertas.",
+          label: "Tab: Alerta temprana — General",
+          desc: "Configuración de la alerta temprana (P-06), editada como un borrador: «Cambios sin guardar», «Descartar» y «Guardar cambios» (cada guardado crea una versión y queda en la auditoría). En General se activa SATA, se define la evidencia mínima (porcentaje del peso calificado antes de abrir alertas) y los créditos de referencia, y se reevalúa un período: pide confirmación con el número de inscripciones, muestra el avance y termina con un resumen de cambios de gravedad y alertas escaladas.",
           setup: async (page) => {
             await clickTabByLabel(page, "Alerta temprana");
-            await delay(800);
+            await delay(1200);
+          },
+        },
+        {
+          label: "Tab: Alerta temprana — Criterios",
+          desc: "Reglas que suman puntos al índice de riesgo: indicador, condición, umbral, puntos, nivel mínimo y si abren alerta aun sin evidencia. El selector de carrera permite personalizar criterios solo para una carrera; los globales se heredan. De los criterios de un mismo indicador solo suma el de más puntos. «Restaurar valores por defecto» vuelve a los criterios iniciales.",
+          setup: async (page) => {
+            await clickTabByLabel(page, "Alerta temprana");
+            await delay(1200);
+            await clickTabByLabel(page, "Criterios");
+            await delay(1000);
+          },
+        },
+        {
+          label: "Tab: Alerta temprana — Niveles de gravedad",
+          desc: "Bandas del índice (Bajo, Moderado, Alto, Crítico por defecto) con su color, si abren alerta, a quién avisan y en cuántos días debe responderse. La barra superior muestra las bandas; los errores (bandas que se solapan, primera banda distinta de 0) se avisan antes de guardar.",
+          setup: async (page) => {
+            await clickTabByLabel(page, "Alerta temprana");
+            await delay(1200);
+            await clickTabByLabel(page, "Niveles de gravedad");
+            await delay(1000);
+          },
+        },
+        {
+          label: "Tab: Alerta temprana — Simulación",
+          desc: "Evalúa el borrador sobre un período abierto sin guardar nada: cuántas alertas se abrirían, reabrirían, escalarían, bajarían de nivel o se resolverían, y un gráfico y una tabla de inscripciones por gravedad, actual frente al borrador. «Guardar y reevaluar» aplica el borrador y reevalúa el período.",
+          setup: async (page) => {
+            await clickTabByLabel(page, "Alerta temprana");
+            await delay(1200);
+            await clickTabByLabel(page, "Simulación");
+            await delay(1000);
+          },
+        },
+        {
+          label: "Tab: Alerta temprana — Catálogos",
+          desc: "Opciones que el coordinador elige al registrar intervenciones y cerrar alertas (tipos, canales, resultados, destinos de referimiento, causas, compromisos, motivos de resolución y de descarte). Se pueden renombrar, desactivar, marcar como «requiere nota» o agregar; los valores del sistema y los ya usados no se eliminan. Los cambios se guardan al momento.",
+          setup: async (page) => {
+            await clickTabByLabel(page, "Alerta temprana");
+            await delay(1200);
+            await clickTabByLabel(page, "Catálogos");
+            await delay(1000);
           },
         },
       ],
@@ -574,12 +614,22 @@ const PAGES = {
     {
       route: "/alertas-riesgo",
       label: "Alertas de riesgo",
-      desc: "Consulta de todas las alertas de riesgo académico. El administrador las ve en modo de solo lectura; las atiende el coordinador de la carrera del estudiante.",
+      desc: "Consulta de todas las alertas de riesgo académico con su gravedad, índice o probabilidad, factor principal, estado (con «Sin respuesta» si venció el plazo) y seguimiento. El administrador las ve en modo de solo lectura; las atiende el coordinador de la carrera del estudiante.",
+    },
+    {
+      route: "/alertas-riesgo/efectividad",
+      label: "Efectividad del seguimiento",
+      desc: "Reporte de solo lectura por período y carrera: días hasta la primera intervención, alertas atendidas a tiempo, compromisos cumplidos, descartes por motivo, alertas por gravedad, intervenciones por tipo y resultado, y cuántos estudiantes aprobaron según el tipo y el resultado de la intervención (describe lo ocurrido, no prueba causa).",
+    },
+    {
+      route: "/alertas-riesgo/ayuda",
+      label: "Cómo se calcula el riesgo",
+      desc: "Página de ayuda: indicadores, criterios e índice de riesgo, regla de la banda, niveles de gravedad, evidencia mínima y uso del modelo estadístico, con las tablas de criterios y niveles vigentes.",
     },
     {
       route: "/alertas-riesgo/modelo",
       label: "Modelo predictivo",
-      desc: "Entrena versiones del modelo con períodos cerrados y las compara con las reglas fijas en un período de prueba posterior. «Activar modelo» solo se habilita si la versión supera a las reglas y trata de forma similar a las carreras; si no, se muestra el motivo. Sin modelo activo el riesgo se estima con las reglas.",
+      desc: "Entrena versiones del modelo con períodos cerrados y las compara con el índice de los criterios en un período de prueba posterior. Muestra la calibración (gráfico y tabla) y los coeficientes explicados en palabras. «Activar modelo» solo se habilita si la versión supera al índice y trata de forma similar a las carreras; si no, se muestra el motivo. Sin modelo activo el riesgo es el índice de los criterios.",
     },
     {
       route: "/coordinadores",
@@ -809,7 +859,7 @@ const PAGES = {
         },
         {
           label: "Tab: Riesgo",
-          desc: "Muestra el riesgo de reprobar la materia de cada estudiante: nivel (ALTO, MEDIO, BAJO o sin evidencia), probabilidad, peso calificado, promedio, nota que necesita en lo que falta, nota proyectada y los factores que lo explican. Se actualiza al guardar calificaciones. Es solo de consulta: las alertas las atiende el coordinador de la carrera.",
+          desc: "Muestra el riesgo de reprobar la materia de cada estudiante: gravedad (Bajo, Moderado, Alto, Crítico o sin evidencia), índice de riesgo X/100 (o probabilidad con modelo), peso calificado, promedio, nota que necesita en lo que falta, nota proyectada y los factores que lo explican. Al pulsar el índice se abre «¿Cómo se calculó?» con los criterios y sus puntos. Se actualiza al guardar calificaciones o asistencia. Es solo de consulta: las alertas las atiende el coordinador de la carrera.",
           setup: async (page) => {
             await page.evaluate(() => {
               const row = document.querySelector("tbody tr");
@@ -817,6 +867,19 @@ const PAGES = {
             });
             await delay(1500);
             await clickTabByLabel(page, "Riesgo");
+            await delay(1000);
+          },
+        },
+        {
+          label: "Tab: Asistencia",
+          desc: "Registro de asistencia por sesión: se elige la fecha y se marca a cada estudiante como Presente, Falta, Tardanza o Justificada; «Guardar asistencia» recalcula el riesgo. «Importar CSV» acepta filas código,fecha,estado y rechaza el archivo completo si alguna fila tiene errores, listándolos todos.",
+          setup: async (page) => {
+            await page.evaluate(() => {
+              const row = document.querySelector("tbody tr");
+              if (row) row.click();
+            });
+            await delay(1500);
+            await clickTabByLabel(page, "Asistencia");
             await delay(1000);
           },
         },
@@ -866,11 +929,11 @@ const PAGES = {
     {
       route: "/alertas-riesgo",
       label: "Alertas de riesgo académico",
-      desc: "Bandeja del coordinador: materias que un estudiante de sus carreras va camino de reprobar, primero las de mayor nivel y probabilidad. Se filtra por matrícula o nombre, carrera, período, nivel y estado; los filtros se recuerdan.",
+      desc: "Bandeja del coordinador: materias que un estudiante de sus carreras va camino de reprobar, primero las de mayor gravedad e índice. Columnas: gravedad, índice o probabilidad, factor principal, estado (con «Sin respuesta» si venció el plazo de respuesta) y seguimiento (intervenciones y compromisos). Se filtra por matrícula o nombre, carrera, período, gravedad, estado y vencidas; los filtros se recuerdan.",
       extras: [
         {
           label: "Detalle de la alerta",
-          desc: "Explica la alerta: probabilidad, nota requerida, nota proyectada, factores con su peso, los 11 indicadores y la trayectoria. Desde aquí el coordinador se asigna la alerta, registra intervenciones, la resuelve o la descarta. Los botones que el estado no permite aparecen deshabilitados con su motivo.",
+          desc: "Explica la alerta: gravedad, índice o probabilidad, plazo de respuesta, «¿Cómo se calculó?» (criterios con sus puntos, banda, nivel mínimo y evidencia), trayectoria, intervenciones, compromisos e historial. Desde aquí el coordinador se asigna la alerta, registra intervenciones, actualiza compromisos, la resuelve o la descarta. Los botones que el estado no permite aparecen deshabilitados con su motivo.",
           setup: async (page) => {
             await page.evaluate(() => {
               const row = document.querySelector("tbody tr");
@@ -881,7 +944,7 @@ const PAGES = {
         },
         {
           label: "Diálogo: Registrar intervención",
-          desc: "Registra una reunión, tutoría, mensaje, ajuste de carga o referimiento con su fecha y notas. La alerta pasa a «En intervención».",
+          desc: "Registra la intervención con tipo, canal, fecha, participantes, duración, resultado, causas, notas y compromisos (tipo, responsable, fecha y descripción). «Referido» pide el destino y «Plan acordado» la fecha del próximo seguimiento. La alerta pasa a «En intervención».",
           setup: async (page) => {
             await page.evaluate(() => {
               const row = document.querySelector("tbody tr");
@@ -890,6 +953,39 @@ const PAGES = {
             await delay(1800);
             await clickButtonByText(page, "Registrar intervención");
             await delay(800);
+          },
+        },
+        {
+          label: "Diálogo: Resolver alerta",
+          desc: "Cierra la alerta con un motivo del catálogo; algunos motivos exigen una nota. «Compromisos cumplidos» solo se permite si no quedan compromisos pendientes. Descartar funciona igual, con sus propios motivos, y solo si la alerta no tiene intervenciones.",
+          setup: async (page) => {
+            await page.evaluate(() => {
+              const row = document.querySelector("tbody tr");
+              if (row) row.click();
+            });
+            await delay(1800);
+            await clickButtonByText(page, "Resolver alerta");
+            await delay(800);
+          },
+        },
+      ],
+    },
+    {
+      route: "/alertas-riesgo/efectividad",
+      label: "Efectividad del seguimiento",
+      desc: "Cómo se atienden las alertas de sus carreras y cómo terminan los estudiantes: tiempos de respuesta, compromisos, descartes e intervenciones, con gráficos y tablas.",
+    },
+    {
+      route: "/alertas-riesgo/configuracion",
+      label: "Configuración de la alerta temprana (consulta)",
+      desc: "La misma configuración que edita el administrador (General, Criterios, Niveles de gravedad, Simulación, Catálogos), en modo de solo lectura para el coordinador.",
+      extras: [
+        {
+          label: "Tab: Criterios",
+          desc: "Criterios globales y personalizados por carrera, con su condición en palabras, puntos y nivel mínimo.",
+          setup: async (page) => {
+            await clickTabByLabel(page, "Criterios");
+            await delay(1000);
           },
         },
       ],

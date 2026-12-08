@@ -1,4 +1,4 @@
-import { RULES_SPEC } from "./probability";
+import { DOMAIN_REFERENCE } from "./probability";
 import type { FeatureVector, IndicatorCode, Projection } from "./types";
 
 const one = (n: number) => n.toFixed(1).replace(/\.0$/, "");
@@ -8,28 +8,17 @@ function ordinal(n: number): string {
   return `${n}.º`;
 }
 
-/**
- * True when the value lies on the adverse side of the RULES mean, in the
- * direction of the RULES weight. Those weights encode the domain reasoning
- * («a heavy load is a risk»), so a trained coefficient with an unexpected sign
- * cannot turn a favourable value into a reason. An indicator with weight 0
- * (GW) is never a reason. Under RULES this is exactly «contribution > 0».
- */
-function isAdverse(code: Exclude<IndicatorCode, "REQ">, v: number): boolean {
-  const beta = RULES_SPEC.coefficients[code];
-  const { mean } = RULES_SPEC.featureSpec[code];
-  return beta !== 0 && Math.sign(v - mean) === Math.sign(beta);
+/** True when the value lies on the adverse side of the typical value, in the domain direction. */
+export function isAdverse(code: IndicatorCode, v: number): boolean {
+  const { direction, mean } = DOMAIN_REFERENCE[code];
+  return direction !== 0 && Math.sign(v - mean) === direction;
 }
 
 /**
- * Spanish phrase for an indicator, or null when its value is not adverse. A
- * trained coefficient can have an unexpected sign; «sin retiros» or a light
- * load must never be shown to a coordinator as a reason for risk.
+ * Spanish phrase for an indicator value, or null when it is not adverse. Used for the
+ * contributions of a trained model, which are shown next to the criteria.
  */
-export function factorText(
-  code: Exclude<IndicatorCode, "REQ">,
-  features: FeatureVector,
-): string | null {
+export function factorText(code: IndicatorCode, features: FeatureVector): string | null {
   const v = features[code];
   if (v === null || !isAdverse(code, v)) return null;
   switch (code) {
@@ -41,6 +30,16 @@ export function factorText(
       return `Notas en descenso: ${one(-v)} puntos menos por evaluación`;
     case "MISS":
       return v === 1 ? "1 entrega omitida" : `${v} entregas omitidas`;
+    case "MISS_PCT":
+      return `${one(v)} % de las evaluaciones vencidas sin entregar`;
+    case "LATE_SUBMISSIONS":
+      return v === 1 ? "1 entrega tardía" : `${v} entregas tardías`;
+    case "ABSENCE_COUNT":
+      return v === 1 ? "1 falta a clase" : `${v} faltas a clase`;
+    case "ABSENCE_PCT":
+      return `Faltó al ${one(v)} % de las sesiones`;
+    case "CONSECUTIVE_ABSENCES":
+      return `${v} faltas seguidas`;
     case "ATT":
       return `${ordinal(v)} intento en la materia`;
     case "PRE":
@@ -48,13 +47,13 @@ export function factorText(
     case "GPA":
       return `Promedio general de ${one(v)}`;
     case "FAILS":
-      return v === 1
-        ? "1 materia reprobada pendiente"
-        : `${v} materias reprobadas pendientes`;
+      return v === 1 ? "1 materia reprobada pendiente" : `${v} materias reprobadas pendientes`;
     case "LOAD":
       return `Carga del ${Math.round(v * 100)} % de los créditos de referencia`;
     case "DROPS":
       return v === 1 ? "1 materia retirada en el período" : `${v} materias retiradas en el período`;
+    case "REQ":
+      return `Necesita ${Math.ceil(v - 1e-9)} en lo que falta`;
   }
 }
 
@@ -68,7 +67,4 @@ export function requiredText(projection: Projection): string | null {
   return `Necesita ${Math.ceil(REQ - 1e-9)} en el ${Math.round(100 - GW)} % restante`;
 }
 
-export const UNREACHABLE_TEXT = "No alcanza la nota mínima con lo que falta";
-export const FAILED_FINAL_TEXT = "Todo está calificado y no alcanza la nota mínima";
-export const HIGH_REQUIRED_TEXT = "Necesita más de 85 en lo que falta";
 export const NO_FACTORS_TEXT = "Sin factores de riesgo relevantes";

@@ -83,6 +83,7 @@ enum NotificationType {
   PAYMENT_CONFIRMED
   GENERAL
   RISK_ALERT
+  RISK_FOLLOW_UP
 }
 
 enum FeeStatus {
@@ -151,6 +152,7 @@ enum RiskAlertStatus {
   EXPIRED
 }
 
+/// Deprecated: replaced by the INTERVENTION_TYPE catalog (risk_catalog_items). Kept for legacy rows.
 enum InterventionType {
   MEETING
   TUTORING
@@ -158,6 +160,89 @@ enum InterventionType {
   LOAD_ADJUSTMENT
   REFERRAL
   OTHER
+}
+
+enum RiskIndicator {
+  GW
+  AVG
+  TREND
+  MISS
+  ATT
+  PRE
+  GPA
+  FAILS
+  LOAD
+  DROPS
+  REQ
+  ABSENCE_PCT
+  ABSENCE_COUNT
+  CONSECUTIVE_ABSENCES
+  LATE_SUBMISSIONS
+  MISS_PCT
+}
+
+enum RiskOperator {
+  GT
+  GTE
+  LT
+  LTE
+  EQ
+}
+
+enum RiskCatalog {
+  INTERVENTION_TYPE
+  INTERVENTION_CHANNEL
+  INTERVENTION_OUTCOME
+  REFERRAL_TARGET
+  CAUSE_CATEGORY
+  COMMITMENT_TYPE
+  RESOLVE_REASON
+  DISMISS_REASON
+}
+
+enum RiskParticipant {
+  STUDENT
+  TEACHER
+  ORIENTATION
+  FAMILY
+}
+
+enum RiskResponsible {
+  STUDENT
+  TEACHER
+  ORIENTATION
+  COORDINATOR
+}
+
+enum RiskCommitmentStatus {
+  PENDING
+  MET
+  PARTIALLY_MET
+  NOT_MET
+  CANCELLED
+}
+
+/// Fixed reason codes of alert events. Manual reasons come from the catalogs.
+enum RiskReasonCode {
+  INDEX_THRESHOLD
+  CRITERION_FLOOR
+  GRADE_UNREACHABLE
+  SEVERITY_INCREASED
+  SEVERITY_DECREASED
+  RISK_DECREASED
+  PERIOD_CLOSED
+  SELF_ASSIGNED
+  ASSIGNED_TO_OTHER
+  INTERVENTION_RECORDED
+  MANUAL_RESOLVE
+  MANUAL_DISMISS
+}
+
+enum AttendanceStatus {
+  PRESENT
+  ABSENT
+  LATE
+  EXCUSED
 }
 
 enum AdmissionDocumentStatus {
@@ -218,6 +303,13 @@ model User {
   riskInterventions  RiskIntervention[]
   coordinatorCareers CoordinatorCareer[]
 
+  riskInterventionsRecorded RiskIntervention[]     @relation("InterventionRecordedBy")
+  riskCriteriaUpdated       RiskCriterion[]
+  riskConfigVersions        RiskConfigVersion[]
+  riskAlertEvents           RiskAlertEvent[]
+  riskCommitmentUpdates     RiskCommitmentUpdate[]
+  attendanceSessions        AttendanceSession[]
+
   @@map("users")
 }
 
@@ -248,6 +340,7 @@ model Student {
   tuitionGroupRequests TuitionGroupRequest[]
   riskAssessments      RiskAssessment[]
   riskAlerts           RiskAlert[]
+  attendanceRecords    AttendanceRecord[]
 
   @@map("students")
 }
@@ -323,6 +416,7 @@ model Career {
   certifications        Certification[]
   certificationCriteria CertificationCriteria[]
   coordinators          CoordinatorCareer[]
+  riskCriteria          RiskCriterion[]
 
   @@map("careers")
 }
@@ -391,19 +485,19 @@ model CareerSubject {
 // ─────────────────────────────────────────────
 
 model AcademicPeriod {
-  id             String       @id @default(uuid()) @db.Uuid
-  name           String       @db.VarChar(50)
-  startDate      DateTime     @map("start_date") @db.Date
-  endDate        DateTime     @map("end_date") @db.Date
+  id                       String       @id @default(uuid()) @db.Uuid
+  name                     String       @db.VarChar(50)
+  startDate                DateTime     @map("start_date") @db.Date
+  endDate                  DateTime     @map("end_date") @db.Date
   /// First calendar day (inclusive) when self-service enrollment is allowed if enrollmentOpen is true; null = no start limit.
-  enrollmentPhaseStartDate DateTime? @map("enrollment_phase_start_date") @db.Date
+  enrollmentPhaseStartDate DateTime?    @map("enrollment_phase_start_date") @db.Date
   /// Last calendar day (inclusive) of self-service enrollment; after this day (UTC) the API sets enrollmentOpen to false automatically.
-  enrollmentPhaseEndDate   DateTime? @map("enrollment_phase_end_date") @db.Date
-  enrollmentOpen Boolean      @default(false) @map("enrollment_open")
-  isActive       Boolean      @default(true) @map("is_active")
-  status         PeriodStatus @default(OPEN)
-  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt      DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+  enrollmentPhaseEndDate   DateTime?    @map("enrollment_phase_end_date") @db.Date
+  enrollmentOpen           Boolean      @default(false) @map("enrollment_open")
+  isActive                 Boolean      @default(true) @map("is_active")
+  status                   PeriodStatus @default(OPEN)
+  createdAt                DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   groups               Group[]
   enrollments          Enrollment[]
@@ -465,6 +559,7 @@ model Group {
   tuitionGroupRequests TuitionGroupRequest[]
   riskAssessments      RiskAssessment[]
   riskAlerts           RiskAlert[]
+  attendanceSessions   AttendanceSession[]
 
   @@unique([subjectId, academicPeriodId, groupCode])
   @@map("groups")
@@ -752,31 +847,37 @@ model ContentItem {
 // ─────────────────────────────────────────────
 
 model SystemSettings {
-  id                       String   @id @default(uuid()) @db.Uuid
-  passingGrade             Decimal  @default(60) @map("passing_grade") @db.Decimal(5, 2)
-  maxSubjectsPerEnrollment Int      @default(7) @map("max_subjects_per_enrollment") @db.SmallInt
-  maxEvaluationWeight      Decimal  @default(100) @map("max_evaluation_weight") @db.Decimal(5, 2)
-  atRiskThreshold          Int      @default(3) @map("at_risk_threshold") @db.SmallInt
-  creditCost               Decimal  @default(0) @map("credit_cost") @db.Decimal(10, 2)
-  inscriptionFee         Decimal  @default(5000) @map("inscription_fee") @db.Decimal(10, 2)
-  cyclesPerYear            Int      @default(2) @map("cycles_per_year") @db.SmallInt
-  /** Mínimo de estudiantes inscritos para considerar el grupo «abierto». 0 = no aplica. Tras cerrar inscripciones, grupos por debajo permiten solicitar tutoría. */
-  minStudentsToOpenGroup   Int      @default(0) @map("min_students_to_open_group") @db.SmallInt
-  maxCreditsPerSubject     Int      @default(24) @map("max_credits_per_subject") @db.SmallInt
+  id                       String    @id @default(uuid()) @db.Uuid
+  passingGrade             Decimal   @default(60) @map("passing_grade") @db.Decimal(5, 2)
+  maxSubjectsPerEnrollment Int       @default(7) @map("max_subjects_per_enrollment") @db.SmallInt
+  maxEvaluationWeight      Decimal   @default(100) @map("max_evaluation_weight") @db.Decimal(5, 2)
+  atRiskThreshold          Int       @default(3) @map("at_risk_threshold") @db.SmallInt
+  creditCost               Decimal   @default(0) @map("credit_cost") @db.Decimal(10, 2)
+  inscriptionFee           Decimal   @default(5000) @map("inscription_fee") @db.Decimal(10, 2)
+  cyclesPerYear            Int       @default(2) @map("cycles_per_year") @db.SmallInt
+  /**
+   * Mínimo de estudiantes inscritos para considerar el grupo «abierto». 0 = no aplica. Tras cerrar inscripciones, grupos por debajo permiten solicitar tutoría.
+   */
+  minStudentsToOpenGroup   Int       @default(0) @map("min_students_to_open_group") @db.SmallInt
+  maxCreditsPerSubject     Int       @default(24) @map("max_credits_per_subject") @db.SmallInt
   /// SATA: habilita la evaluación de riesgo. Se activa de forma explícita tras instalar.
-  riskEnabled              Boolean  @default(false) @map("risk_enabled")
-  riskMinGradedWeightPct   Decimal  @default(20) @map("risk_min_graded_weight_pct") @db.Decimal(5, 2)
-  riskMediumThreshold      Decimal  @default(0.35) @map("risk_medium_threshold") @db.Decimal(5, 4)
-  riskHighThreshold        Decimal  @default(0.60) @map("risk_high_threshold") @db.Decimal(5, 4)
-  riskMaxCreditsReference  Int      @default(30) @map("risk_max_credits_reference") @db.SmallInt
-  signatureImage1          String?  @map("signature_image_1") @db.Text
-  signatureName1           String?  @map("signature_name_1") @db.VarChar(200)
-  signatureTitle1          String?  @map("signature_title_1") @db.VarChar(200)
-  signatureImage2          String?  @map("signature_image_2") @db.Text
-  signatureName2           String?  @map("signature_name_2") @db.VarChar(200)
-  signatureTitle2          String?  @map("signature_title_2") @db.VarChar(200)
-  updatedAt                DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
-  updatedBy                String?  @map("updated_by") @db.Uuid
+  riskEnabled              Boolean   @default(false) @map("risk_enabled")
+  riskMinGradedWeightPct   Decimal   @default(20) @map("risk_min_graded_weight_pct") @db.Decimal(5, 2)
+  /// Deprecated: replaced by risk_severity_levels. Not read any more.
+  riskMediumThreshold      Decimal   @default(0.35) @map("risk_medium_threshold") @db.Decimal(5, 4)
+  /// Deprecated: replaced by risk_severity_levels. Not read any more.
+  riskHighThreshold        Decimal   @default(0.60) @map("risk_high_threshold") @db.Decimal(5, 4)
+  riskMaxCreditsReference  Int       @default(30) @map("risk_max_credits_reference") @db.SmallInt
+  /// Last day the SATA daily job finished (overdue evaluations, attendance, reminders).
+  riskLastDailyRunAt       DateTime? @map("risk_last_daily_run_at") @db.Timestamptz(6)
+  signatureImage1          String?   @map("signature_image_1") @db.Text
+  signatureName1           String?   @map("signature_name_1") @db.VarChar(200)
+  signatureTitle1          String?   @map("signature_title_1") @db.VarChar(200)
+  signatureImage2          String?   @map("signature_image_2") @db.Text
+  signatureName2           String?   @map("signature_name_2") @db.VarChar(200)
+  signatureTitle2          String?   @map("signature_title_2") @db.VarChar(200)
+  updatedAt                DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedBy                String?   @map("updated_by") @db.Uuid
 
   updater User? @relation("SettingsUpdatedBy", fields: [updatedBy], references: [id])
 
@@ -854,16 +955,16 @@ model FeeConcept {
 // ─────────────────────────────────────────────
 
 model StudentFee {
-  id           String    @id @default(uuid()) @db.Uuid
-  studentId    String    @map("student_id") @db.Uuid
-  feeConceptId String    @map("fee_concept_id") @db.Uuid
-  periodId     String    @map("period_id") @db.Uuid
-  amount       Decimal   @db.Decimal(10, 2)
-  dueDate      DateTime  @map("due_date") @db.Date
-  status       FeeStatus @default(PENDING)
-  installmentNumber Int?    @map("installment_number") @db.SmallInt
-  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                String    @id @default(uuid()) @db.Uuid
+  studentId         String    @map("student_id") @db.Uuid
+  feeConceptId      String    @map("fee_concept_id") @db.Uuid
+  periodId          String    @map("period_id") @db.Uuid
+  amount            Decimal   @db.Decimal(10, 2)
+  dueDate           DateTime  @map("due_date") @db.Date
+  status            FeeStatus @default(PENDING)
+  installmentNumber Int?      @map("installment_number") @db.SmallInt
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   student    Student        @relation(fields: [studentId], references: [id])
   feeConcept FeeConcept     @relation(fields: [feeConceptId], references: [id])
@@ -992,23 +1093,23 @@ model GroupTopicProgress {
 // ─────────────────────────────────────────────
 
 model AdmissionDocument {
-  id                 String                  @id @default(uuid()) @db.Uuid
-  studentId          String                  @map("student_id") @db.Uuid
-  type               AdmissionDocumentType
-  fileKey            String                  @map("file_key") @db.VarChar(500)
-  fileName           String                  @map("file_name") @db.VarChar(255)
-  fileSize           Int                     @map("file_size")
-  fileMimeType       String                  @map("file_mime_type") @db.VarChar(100)
-  status             AdmissionDocumentStatus @default(PENDING)
-  reviewedBy         String?                 @map("reviewed_by") @db.Uuid
-  reviewedAt         DateTime?               @map("reviewed_at") @db.Timestamptz(6)
-  rejectionReasonId  Int?                    @map("rejection_reason_id")
-  rejectionReason    String?                 @map("rejection_reason") @db.VarChar(500)
-  uploadedAt         DateTime                @default(now()) @map("uploaded_at") @db.Timestamptz(6)
-  updatedAt          DateTime                @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                String                  @id @default(uuid()) @db.Uuid
+  studentId         String                  @map("student_id") @db.Uuid
+  type              AdmissionDocumentType
+  fileKey           String                  @map("file_key") @db.VarChar(500)
+  fileName          String                  @map("file_name") @db.VarChar(255)
+  fileSize          Int                     @map("file_size")
+  fileMimeType      String                  @map("file_mime_type") @db.VarChar(100)
+  status            AdmissionDocumentStatus @default(PENDING)
+  reviewedBy        String?                 @map("reviewed_by") @db.Uuid
+  reviewedAt        DateTime?               @map("reviewed_at") @db.Timestamptz(6)
+  rejectionReasonId Int?                    @map("rejection_reason_id")
+  rejectionReason   String?                 @map("rejection_reason") @db.VarChar(500)
+  uploadedAt        DateTime                @default(now()) @map("uploaded_at") @db.Timestamptz(6)
+  updatedAt         DateTime                @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  student                 Student                         @relation(fields: [studentId], references: [id], onDelete: Cascade)
-  reviewer                User?                           @relation("AdmissionDocsReviewed", fields: [reviewedBy], references: [id])
+  student                 Student                           @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  reviewer                User?                             @relation("AdmissionDocsReviewed", fields: [reviewedBy], references: [id])
   standardRejectionReason AdmissionDocumentRejectionReason? @relation(fields: [rejectionReasonId], references: [id])
 
   @@index([studentId], name: "idx_admission_docs_student")
@@ -1037,19 +1138,34 @@ model RiskAssessment {
   currentAvg           Decimal?   @map("current_avg") @db.Decimal(5, 2)
   requiredAvgRemaining Decimal?   @map("required_avg_remaining") @db.Decimal(7, 2)
   projectedGrade       Decimal?   @map("projected_grade") @db.Decimal(5, 2)
-  probability          Decimal    @db.Decimal(5, 4)
-  level                RiskLevel
+  /// MODEL only (and legacy rows). Under RULES the number is risk_index.
+  probability          Decimal?   @db.Decimal(5, 4)
+  /// Deprecated: replaced by severity_id. Kept for rows written before the severity levels.
+  level                RiskLevel?
   method               RiskMethod
   sufficientEvidence   Boolean    @map("sufficient_evidence")
   features             Json       @db.JsonB
   factors              Json       @db.JsonB
   isLatest             Boolean    @default(true) @map("is_latest")
+  /// Sum of the points of the counted criteria, capped at 100.
+  riskIndex            Decimal    @map("risk_index") @db.Decimal(5, 2)
+  severityId           String     @map("severity_id") @db.Uuid
+  /// A criterion with forces_alert fired: the assessment may open an alert without sufficient evidence.
+  forcedAlert          Boolean    @default(false) @map("forced_alert")
+  triggeredCriteria    Json       @default("[]") @map("triggered_criteria") @db.JsonB
+  /// MODEL only: βi·zi of each indicator.
+  modelContributions   Json?      @map("model_contributions") @db.JsonB
+  /// Null for assessments written before configuration versions existed.
+  configVersionId      String?    @map("config_version_id") @db.Uuid
 
-  student        Student        @relation(fields: [studentId], references: [id])
-  group          Group          @relation(fields: [groupId], references: [id])
-  academicPeriod AcademicPeriod @relation(fields: [academicPeriodId], references: [id])
-  model          RiskModel?     @relation(fields: [modelId], references: [id])
+  student        Student            @relation(fields: [studentId], references: [id])
+  group          Group              @relation(fields: [groupId], references: [id])
+  academicPeriod AcademicPeriod     @relation(fields: [academicPeriodId], references: [id])
+  model          RiskModel?         @relation(fields: [modelId], references: [id])
+  severity       RiskSeverityLevel  @relation(fields: [severityId], references: [id])
+  configVersion  RiskConfigVersion? @relation(fields: [configVersionId], references: [id])
   alerts         RiskAlert[]
+  alertEvents    RiskAlertEvent[]
 
   @@index([groupId, isLatest], map: "idx_risk_assessment_group_latest")
   @@index([studentId, academicPeriodId], map: "idx_risk_assessment_student_period")
@@ -1058,27 +1174,38 @@ model RiskAssessment {
 }
 
 model RiskAlert {
-  id               String          @id @default(uuid()) @db.Uuid
-  studentId        String          @map("student_id") @db.Uuid
+  id                String          @id @default(uuid()) @db.Uuid
+  studentId         String          @map("student_id") @db.Uuid
   /// Nullable for a future per-student alert; always set in this version.
-  groupId          String?         @map("group_id") @db.Uuid
-  academicPeriodId String          @map("academic_period_id") @db.Uuid
-  lastAssessmentId String          @map("last_assessment_id") @db.Uuid
-  level            RiskLevel
-  status           RiskAlertStatus @default(OPEN)
-  openedAt         DateTime        @default(now()) @map("opened_at") @db.Timestamptz(6)
-  assignedTo       String?         @map("assigned_to") @db.Uuid
-  resolvedAt       DateTime?       @map("resolved_at") @db.Timestamptz(6)
-  resolutionNote   String?         @map("resolution_note") @db.VarChar(500)
-  outcomePassed    Boolean?        @map("outcome_passed")
-  updatedAt        DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+  groupId           String?         @map("group_id") @db.Uuid
+  academicPeriodId  String          @map("academic_period_id") @db.Uuid
+  lastAssessmentId  String          @map("last_assessment_id") @db.Uuid
+  /// Deprecated: replaced by severity_id.
+  level             RiskLevel?
+  severityId        String          @map("severity_id") @db.Uuid
+  status            RiskAlertStatus @default(OPEN)
+  openedAt          DateTime        @default(now()) @map("opened_at") @db.Timestamptz(6)
+  assignedTo        String?         @map("assigned_to") @db.Uuid
+  resolvedAt        DateTime?       @map("resolved_at") @db.Timestamptz(6)
+  /// Latest closing note only; the history is in risk_alert_events.
+  resolutionNote    String?         @map("resolution_note") @db.VarChar(500)
+  /// Latest manual close reason (RESOLVE_REASON or DISMISS_REASON), for filtering.
+  closeReasonItemId String?         @map("close_reason_item_id") @db.Uuid
+  responseDueAt     DateTime?       @map("response_due_at") @db.Timestamptz(6)
+  escalatedAt       DateTime?       @map("escalated_at") @db.Timestamptz(6)
+  outcomePassed     Boolean?        @map("outcome_passed")
+  updatedAt         DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   student        Student            @relation(fields: [studentId], references: [id])
   group          Group?             @relation(fields: [groupId], references: [id])
   academicPeriod AcademicPeriod     @relation(fields: [academicPeriodId], references: [id])
   lastAssessment RiskAssessment     @relation(fields: [lastAssessmentId], references: [id])
   assignee       User?              @relation(fields: [assignedTo], references: [id])
+  severity       RiskSeverityLevel  @relation(fields: [severityId], references: [id])
+  closeReason    RiskCatalogItem?   @relation("AlertCloseReason", fields: [closeReasonItemId], references: [id])
   interventions  RiskIntervention[]
+  events         RiskAlertEvent[]
+  commitments    RiskCommitment[]
 
   @@index([academicPeriodId, status], map: "idx_risk_alert_period_status")
   @@index([studentId, groupId], map: "idx_risk_alert_student_group")
@@ -1087,16 +1214,37 @@ model RiskAlert {
 
 /// Insert-only.
 model RiskIntervention {
-  id          String           @id @default(uuid()) @db.Uuid
-  alertId     String           @map("alert_id") @db.Uuid
-  performedBy String           @map("performed_by") @db.Uuid
-  type        InterventionType
-  performedOn DateTime         @map("performed_on") @db.Date
-  notes       String           @db.VarChar(1000)
-  createdAt   DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  id                   String            @id @default(uuid()) @db.Uuid
+  alertId              String            @map("alert_id") @db.Uuid
+  /// Who did it (any user); recorded_by is who typed it.
+  performedBy          String            @map("performed_by") @db.Uuid
+  recordedBy           String            @map("recorded_by") @db.Uuid
+  /// Deprecated: replaced by type_id.
+  type                 InterventionType?
+  typeId               String            @map("type_id") @db.Uuid
+  channelId            String?           @map("channel_id") @db.Uuid
+  /// Required for new rows; null only in rows written before the catalogs.
+  outcomeId            String?           @map("outcome_id") @db.Uuid
+  referralTargetId     String?           @map("referral_target_id") @db.Uuid
+  participants         RiskParticipant[]
+  durationMinutes      Int?              @map("duration_minutes") @db.SmallInt
+  nextFollowUpOn       DateTime?         @map("next_follow_up_on") @db.Date
+  parentInterventionId String?           @map("parent_intervention_id") @db.Uuid
+  performedOn          DateTime          @map("performed_on") @db.Date
+  notes                String?           @db.VarChar(1000)
+  createdAt            DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  alert     RiskAlert @relation(fields: [alertId], references: [id])
-  performer User      @relation(fields: [performedBy], references: [id])
+  alert          RiskAlert               @relation(fields: [alertId], references: [id])
+  performer      User                    @relation(fields: [performedBy], references: [id])
+  recorder       User                    @relation("InterventionRecordedBy", fields: [recordedBy], references: [id])
+  typeItem       RiskCatalogItem         @relation("InterventionTypeItem", fields: [typeId], references: [id])
+  channel        RiskCatalogItem?        @relation("InterventionChannelItem", fields: [channelId], references: [id])
+  outcome        RiskCatalogItem?        @relation("InterventionOutcomeItem", fields: [outcomeId], references: [id])
+  referralTarget RiskCatalogItem?        @relation("InterventionReferralItem", fields: [referralTargetId], references: [id])
+  parent         RiskIntervention?       @relation("InterventionFollowUp", fields: [parentInterventionId], references: [id])
+  followUps      RiskIntervention[]      @relation("InterventionFollowUp")
+  causes         RiskInterventionCause[]
+  commitments    RiskCommitment[]
 
   @@index([alertId], map: "idx_risk_intervention_alert")
   @@map("risk_interventions")
@@ -1132,4 +1280,217 @@ model CoordinatorCareer {
   @@id([userId, careerId])
   @@index([careerId], map: "idx_coordinator_career_career")
   @@map("coordinator_careers")
+}
+
+// ─────────────────────────────────────────────
+// SATA — configurable criteria, severity levels, catalogs and follow-up
+// ─────────────────────────────────────────────
+
+model RiskSeverityLevel {
+  id                 String   @id @default(uuid()) @db.Uuid
+  code               String   @unique @db.VarChar(30)
+  name               String   @db.VarChar(60)
+  color              String   @db.VarChar(9)
+  /// Higher = more severe.
+  rank               Int      @db.SmallInt
+  /// Lower bound (inclusive) of the 0–100 band; the band ends where the next level starts.
+  minIndex           Decimal  @map("min_index") @db.Decimal(5, 2)
+  opensAlert         Boolean  @map("opens_alert")
+  autoResolves       Boolean  @map("auto_resolves")
+  notifyTeacher      Boolean  @default(true) @map("notify_teacher")
+  notifyCoordinators Boolean  @default(true) @map("notify_coordinators")
+  responseDays       Int?     @map("response_days") @db.SmallInt
+  isActive           Boolean  @default(true) @map("is_active")
+  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  assessments    RiskAssessment[]
+  alerts         RiskAlert[]
+  criteriaFloors RiskCriterion[]
+  eventsFrom     RiskAlertEvent[] @relation("EventFromSeverity")
+  eventsTo       RiskAlertEvent[] @relation("EventToSeverity")
+
+  @@map("risk_severity_levels")
+}
+
+model RiskCriterion {
+  id                   String        @id @default(uuid()) @db.Uuid
+  /// Unique per scope; a career override matches its global criterion by code.
+  code                 String        @db.VarChar(40)
+  name                 String        @db.VarChar(150)
+  indicator            RiskIndicator
+  operator             RiskOperator
+  threshold            Decimal       @db.Decimal(8, 2)
+  points               Int           @db.SmallInt
+  minSeverityId        String?       @map("min_severity_id") @db.Uuid
+  forcesAlert          Boolean       @default(false) @map("forces_alert")
+  windowDays           Int?          @map("window_days") @db.SmallInt
+  /// evaluation_types ids; empty = every type. MISS, MISS_PCT and LATE_SUBMISSIONS only.
+  evaluationTypeFilter String[]      @default([]) @map("evaluation_type_filter") @db.Uuid
+  countLateAsAbsence   Boolean       @default(false) @map("count_late_as_absence")
+  factorText           String        @map("factor_text") @db.VarChar(200)
+  careerId             String?       @map("career_id") @db.Uuid
+  isActive             Boolean       @default(true) @map("is_active")
+  isSystem             Boolean       @default(false) @map("is_system")
+  createdBy            String?       @map("created_by") @db.Uuid
+  updatedAt            DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  minSeverity RiskSeverityLevel? @relation(fields: [minSeverityId], references: [id])
+  career      Career?            @relation(fields: [careerId], references: [id], onDelete: Cascade)
+  creator     User?              @relation(fields: [createdBy], references: [id])
+
+  @@index([careerId], map: "idx_risk_criteria_career")
+  @@map("risk_criteria")
+}
+
+/// Insert-only. Every saved configuration change creates one.
+model RiskConfigVersion {
+  id        String   @id @default(uuid()) @db.Uuid
+  version   Int      @unique
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  createdBy String?  @map("created_by") @db.Uuid
+  /// Criteria, severity levels and parameters in force.
+  snapshot  Json     @db.JsonB
+
+  creator     User?            @relation(fields: [createdBy], references: [id])
+  assessments RiskAssessment[]
+
+  @@map("risk_config_versions")
+}
+
+model RiskCatalogItem {
+  id           String      @id @default(uuid()) @db.Uuid
+  catalog      RiskCatalog
+  code         String      @db.VarChar(40)
+  label        String      @db.VarChar(120)
+  sortOrder    Int         @default(0) @map("sort_order") @db.SmallInt
+  isActive     Boolean     @default(true) @map("is_active")
+  isSystem     Boolean     @default(false) @map("is_system")
+  requiresNote Boolean     @default(false) @map("requires_note")
+
+  alertsClosed          RiskAlert[]             @relation("AlertCloseReason")
+  interventionsType     RiskIntervention[]      @relation("InterventionTypeItem")
+  interventionsChannel  RiskIntervention[]      @relation("InterventionChannelItem")
+  interventionsOutcome  RiskIntervention[]      @relation("InterventionOutcomeItem")
+  interventionsReferral RiskIntervention[]      @relation("InterventionReferralItem")
+  interventionCauses    RiskInterventionCause[]
+  commitments           RiskCommitment[]
+  alertEvents           RiskAlertEvent[]
+
+  @@unique([catalog, code])
+  @@map("risk_catalog_items")
+}
+
+model RiskInterventionCause {
+  interventionId String @map("intervention_id") @db.Uuid
+  itemId         String @map("item_id") @db.Uuid
+
+  intervention RiskIntervention @relation(fields: [interventionId], references: [id])
+  item         RiskCatalogItem  @relation(fields: [itemId], references: [id])
+
+  @@id([interventionId, itemId])
+  @@map("risk_intervention_causes")
+}
+
+model RiskCommitment {
+  id              String               @id @default(uuid()) @db.Uuid
+  alertId         String               @map("alert_id") @db.Uuid
+  interventionId  String               @map("intervention_id") @db.Uuid
+  typeId          String               @map("type_id") @db.Uuid
+  description     String?              @db.VarChar(300)
+  responsible     RiskResponsible
+  dueOn           DateTime             @map("due_on") @db.Date
+  status          RiskCommitmentStatus @default(PENDING)
+  statusNote      String?              @map("status_note") @db.VarChar(500)
+  statusUpdatedBy String?              @map("status_updated_by") @db.Uuid
+  statusUpdatedAt DateTime?            @map("status_updated_at") @db.Timestamptz(6)
+  createdAt       DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  alert        RiskAlert              @relation(fields: [alertId], references: [id])
+  intervention RiskIntervention       @relation(fields: [interventionId], references: [id])
+  type         RiskCatalogItem        @relation(fields: [typeId], references: [id])
+  updates      RiskCommitmentUpdate[]
+
+  @@index([alertId], map: "idx_risk_commitment_alert")
+  @@index([status, dueOn], map: "idx_risk_commitment_status_due")
+  @@map("risk_commitments")
+}
+
+/// Insert-only history of commitment status changes.
+model RiskCommitmentUpdate {
+  id           String               @id @default(uuid()) @db.Uuid
+  commitmentId String               @map("commitment_id") @db.Uuid
+  fromStatus   RiskCommitmentStatus @map("from_status")
+  toStatus     RiskCommitmentStatus @map("to_status")
+  note         String?              @db.VarChar(500)
+  /// Null = system (e.g. cancelled when the alert expired).
+  performedBy  String?              @map("performed_by") @db.Uuid
+  createdAt    DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  commitment RiskCommitment @relation(fields: [commitmentId], references: [id])
+  performer  User?          @relation(fields: [performedBy], references: [id])
+
+  @@index([commitmentId], map: "idx_risk_commitment_update_commitment")
+  @@map("risk_commitment_updates")
+}
+
+/// Insert-only history of every alert transition.
+model RiskAlertEvent {
+  id             String           @id @default(uuid()) @db.Uuid
+  alertId        String           @map("alert_id") @db.Uuid
+  /// T1–T10, ESCALATE or DE_ESCALATE.
+  transition     String           @db.VarChar(20)
+  fromStatus     RiskAlertStatus? @map("from_status")
+  toStatus       RiskAlertStatus  @map("to_status")
+  fromSeverityId String?          @map("from_severity_id") @db.Uuid
+  toSeverityId   String?          @map("to_severity_id") @db.Uuid
+  reasonCode     RiskReasonCode?  @map("reason_code")
+  reasonItemId   String?          @map("reason_item_id") @db.Uuid
+  note           String?          @db.VarChar(500)
+  assessmentId   String?          @map("assessment_id") @db.Uuid
+  /// Null = system.
+  performedBy    String?          @map("performed_by") @db.Uuid
+  createdAt      DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  alert        RiskAlert          @relation(fields: [alertId], references: [id])
+  fromSeverity RiskSeverityLevel? @relation("EventFromSeverity", fields: [fromSeverityId], references: [id])
+  toSeverity   RiskSeverityLevel? @relation("EventToSeverity", fields: [toSeverityId], references: [id])
+  reasonItem   RiskCatalogItem?   @relation(fields: [reasonItemId], references: [id])
+  assessment   RiskAssessment?    @relation(fields: [assessmentId], references: [id])
+  performer    User?              @relation(fields: [performedBy], references: [id])
+
+  @@index([alertId, createdAt], map: "idx_risk_alert_event_alert")
+  @@map("risk_alert_events")
+}
+
+// ─────────────────────────────────────────────
+// ATTENDANCE
+// ─────────────────────────────────────────────
+
+model AttendanceSession {
+  id          String   @id @default(uuid()) @db.Uuid
+  groupId     String   @map("group_id") @db.Uuid
+  sessionDate DateTime @map("session_date") @db.Date
+  createdBy   String   @map("created_by") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  group   Group              @relation(fields: [groupId], references: [id])
+  creator User               @relation(fields: [createdBy], references: [id])
+  records AttendanceRecord[]
+
+  @@unique([groupId, sessionDate])
+  @@map("attendance_sessions")
+}
+
+model AttendanceRecord {
+  sessionId String           @map("session_id") @db.Uuid
+  studentId String           @map("student_id") @db.Uuid
+  status    AttendanceStatus
+
+  session AttendanceSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  student Student           @relation(fields: [studentId], references: [id])
+
+  @@id([sessionId, studentId])
+  @@index([studentId], map: "idx_attendance_record_student")
+  @@map("attendance_records")
 }

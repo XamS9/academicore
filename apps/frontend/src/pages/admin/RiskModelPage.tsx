@@ -102,23 +102,23 @@ function ModelDetail({ model, periodName }: { model: RiskModel; periodName: (id:
             label="AUC por corte"
             head={[
               <span key="h">AUC <HelpTip text="Capacidad de ordenar primero a quienes reprueban: 0.5 es azar y 1 es perfecto. Se mide con el 30, 50 y 70 % del peso calificado." /></span>,
-              "Modelo", "Reglas", "Promedio < mínima",
+              "Modelo", "Índice (criterios)", "Promedio < mínima",
             ]}
             rows={cuts.map((c) => [`${c} % calificado`, metric(m.cuts[c].auc.model), metric(m.cuts[c].auc.rules), metric(m.cuts[c].auc.average)])}
           />
           <MetricsTable
             label="Detección y calibración con el 50 % calificado"
-            head={["Con el 50 % calificado", "Modelo", "Reglas"]}
+            head={["Con el 50 % calificado", "Modelo", "Índice (criterios)"]}
             rows={[
               ["Reprobados detectados en el 15 % de mayor riesgo", percent(m.cuts["50"].recallTop15.model), percent(m.cuts["50"].recallTop15.rules)],
-              ["Error de la probabilidad (Brier; menor es mejor)", metric(m.cuts["50"].brier.model), metric(m.cuts["50"].brier.rules)],
-              ["Peso calificado en la primera evaluación ALTO (mediana)", percent(m.medianFirstHighPct.model === null ? null : m.medianFirstHighPct.model / 100), percent(m.medianFirstHighPct.rules === null ? null : m.medianFirstHighPct.rules / 100)],
+              ["Error de la probabilidad (Brier; menor es mejor)", metric(m.cuts["50"].brier.model), "— (no es una probabilidad)"],
+              ["Peso calificado en la primera alerta (mediana)", percent(m.medianFirstHighPct.model === null ? null : m.medianFirstHighPct.model / 100), percent(m.medianFirstHighPct.rules === null ? null : m.medianFirstHighPct.rules / 100)],
             ]}
           />
           <MetricsTable
             label="Falsos negativos por carrera"
             head={[
-              <span key="h">Carrera <HelpTip text="Falsos negativos: estudiantes que reprobaron sin que el modelo les diera nivel ALTO con el 50 % calificado. Entre carreras no pueden diferir más de 10 puntos." /></span>,
+              <span key="h">Carrera <HelpTip text="Falsos negativos: estudiantes que reprobaron sin que el modelo les abriera alerta con el 50 % calificado. Entre carreras no pueden diferir más de 10 puntos." /></span>,
               "Reprobados", "Falsos negativos",
             ]}
             rows={m.careers.map((c) => [c.compared ? c.career : `${c.career} (pocos casos, no se compara)`, String(c.failures), percent(c.falseNegativeRate)])}
@@ -130,8 +130,36 @@ function ModelDetail({ model, periodName }: { model: RiskModel; periodName: (id:
             <HelpTip text="Cada punto es un décimo de las inscripciones. Sobre la diagonal, la probabilidad coincide con lo que ocurrió." />
           </Typography>
           <Calibration bins={m.calibration} />
+          <MetricsTable
+            label="Tabla de calibración"
+            head={["Estimada", "Reprobaron", "Inscripciones"]}
+            rows={m.calibration.map((b) => [
+              `${Math.round(b.meanPredicted * 100)} %`,
+              `${Math.round(b.observed * 100)} %`,
+              String(b.n),
+            ])}
+          />
         </Box>
       </Box>
+      {model.explainedCoefficients?.length > 0 && (
+        <Box sx={{ mt: 3 }}>
+          <Typography variant="subtitle1" sx={{ mb: 0.5 }}>Qué pesa en el modelo</Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+            Los coeficientes en palabras, del más influyente al menos. «Sube X» es una desviación típica del indicador en los
+            datos de entrenamiento.
+          </Typography>
+          <Box component="ul" sx={{ m: 0, pl: 2.5 }}>
+            {model.explainedCoefficients.filter((c) => c.direction !== "NONE").map((c) => (
+              <Typography key={c.code} component="li" variant="body2" sx={{ mb: 0.5 }}>{c.text}</Typography>
+            ))}
+          </Box>
+          {model.explainedCoefficients.some((c) => c.direction === "NONE") && (
+            <Typography variant="caption" color="text.secondary">
+              Casi sin efecto: {model.explainedCoefficients.filter((c) => c.direction === "NONE").map((c) => c.label).join(", ")}.
+            </Typography>
+          )}
+        </Box>
+      )}
     </Paper>
   );
 }
@@ -193,7 +221,7 @@ export default function RiskModelPage() {
     try {
       const m = await earlyWarningService.setModelActive(confirming.id, !confirming.isActive);
       await load();
-      showToast(m.isActive ? `Versión ${m.version} activa.` : "Modelo desactivado. Se usan las reglas.");
+      showToast(m.isActive ? `Versión ${m.version} activa.` : "Modelo desactivado. Se usa el índice de los criterios.");
     } catch (err) {
       showToast(getApiErrorMessage(err, "No se pudo cambiar el modelo."), "error");
     } finally {
@@ -222,12 +250,12 @@ export default function RiskModelPage() {
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
         {active
           ? `El riesgo se estima con la versión ${active.version} del modelo.`
-          : "Sin modelo activo: el riesgo se estima con las reglas."}
+          : "Sin modelo activo: el riesgo es el índice de los criterios configurados."}
       </Typography>
       <Alert severity="warning" sx={{ mb: 3 }}>
         Funcionalidad experimental, no implementada por completo y fuera del alcance del análisis y
-        diseño de SATA. Puede omitirse en la revisión: sin un modelo activo, SATA estima el riesgo con
-        los pesos fijos de la regla.
+        diseño de SATA. Puede omitirse en la revisión: sin un modelo activo, el riesgo es el índice de los
+        criterios configurados.
       </Alert>
 
       <Paper sx={{ p: 2.5, borderRadius: 2, mb: 2 }}>
@@ -320,7 +348,7 @@ export default function RiskModelPage() {
         <DialogContent>
           <DialogContentText>
             {confirming?.isActive
-              ? "Las próximas evaluaciones usarán las reglas."
+              ? "Las próximas evaluaciones usarán el índice de los criterios."
               : "Las próximas evaluaciones usarán esta versión."}{" "}
             Las evaluaciones guardadas no cambian hasta que se registre otra nota o se reevalúe el período en Configuración.
           </DialogContentText>

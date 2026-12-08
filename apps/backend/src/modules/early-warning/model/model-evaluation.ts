@@ -1,3 +1,4 @@
+import { isAlertRelevant } from "../assessment/classifier";
 import type { ActiveModel, RiskConfig } from "../assessment/types";
 import { breathe } from "./breathe";
 import { CUTS, gradesForCut, replay, type ClosedEnrollment, type Cut } from "./training-dataset";
@@ -105,7 +106,7 @@ export interface ModelMetrics {
   calibration: CalibrationBin[];
   careers: CareerMetrics[];
   falseNegativeGap: number | null;
-  /** Median graded weight at the first HIGH of failed enrollments; null if most are never flagged. */
+  /** Median graded weight at the first alert-opening severity of failed enrollments; null if most are never flagged. */
   medianFirstHighPct: { model: number | null; rules: number | null };
 }
 
@@ -116,7 +117,7 @@ function firstHighWeight(
 ): number {
   for (let count = 1; count <= e.grades.length; count++) {
     const r = replay(e, count, config, model);
-    if (r.sufficientEvidence && r.level === "HIGH") return r.projection.GW;
+    if (isAlertRelevant(r) && r.severity.opensAlert) return r.projection.GW;
   }
   return Infinity;
 }
@@ -144,8 +145,9 @@ export async function evaluateModel(
       const failed = !e.passed;
       const m = replay(e, count, config, model);
       const r = replay(e, count, config, null);
-      byModel.push({ score: m.estimate.p, failed });
-      byRules.push({ score: r.estimate.p, failed });
+      byModel.push({ score: m.estimate.p ?? m.riskIndex / 100, failed });
+      // RULES is the criteria index, not a probability: index / 100 ranks the same way.
+      byRules.push({ score: r.riskIndex / 100, failed });
       byAverage.push({
         score: (m.projection.AVG ?? 0) < config.passingGrade ? 1 : 0,
         failed,
@@ -155,7 +157,7 @@ export async function evaluateModel(
         c.n += 1;
         if (failed) {
           c.failures += 1;
-          if (m.level !== "HIGH") c.missed += 1;
+          if (!(isAlertRelevant(m) && m.severity.opensAlert)) c.missed += 1;
         }
         careers.set(e.careerCode, c);
       }

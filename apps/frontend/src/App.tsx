@@ -44,6 +44,9 @@ import StudentCareerPage from "./pages/student/StudentCareerPage";
 import RiskAlertsPage from "./pages/coordinator/RiskAlertsPage";
 import RiskAlertDetailPage from "./pages/coordinator/RiskAlertDetailPage";
 import RiskModelPage from "./pages/admin/RiskModelPage";
+import RiskEffectivenessPage from "./pages/coordinator/RiskEffectivenessPage";
+import RiskHelpPage from "./pages/coordinator/RiskHelpPage";
+import RiskConfigPage from "./pages/coordinator/RiskConfigPage";
 import CoordinatorCareersPage from "./pages/admin/CoordinatorCareersPage";
 
 /** The coordinator's work starts in the alert inbox; the other roles have a dashboard. */
@@ -98,7 +101,12 @@ export default function App() {
             </Route>
             <Route element={<RoleRoute roles={["COORDINATOR", "ADMIN"]} />}>
               <Route path="alertas-riesgo" element={<RiskAlertsPage />} />
+              <Route path="alertas-riesgo/efectividad" element={<RiskEffectivenessPage />} />
+              <Route path="alertas-riesgo/configuracion" element={<RiskConfigPage />} />
               <Route path="alertas-riesgo/:id" element={<RiskAlertDetailPage />} />
+            </Route>
+            <Route element={<RoleRoute roles={["COORDINATOR", "ADMIN", "TEACHER"]} />}>
+              <Route path="alertas-riesgo/ayuda" element={<RiskHelpPage />} />
             </Route>
             {/* Admin + Teacher */}
             <Route path="contenido" element={<ContentPage />} />

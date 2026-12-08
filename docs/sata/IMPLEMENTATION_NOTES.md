@@ -1,6 +1,8 @@
 # SATA — Implementation notes
 Commit range: 505dc5e..HEAD of `feature/early-warning` · Date: 2026-12-03
 
+Updated 2026-12-08 on `feature/sata-configurable` with the client feedback (§10).
+
 References: **T3** = Tarea 3 (analysis), **T4** = Tarea 4 (design), **Brief** = the implementation task. The design documents were not edited.
 
 ## 1. Summary
@@ -266,7 +268,110 @@ Local machine, PostgreSQL 16 in Docker, 1,800 students, 5,519 open enrollments, 
 - **L-02 Historical dates.** Periods graded before DEV-15 have `graded_at` overwritten by «Guardar Todo», so their cuts follow the due dates at best. A corrected grade keeps only its last value. The date of a drop is taken from `updated_at`.
 - **L-03 Forced closes** label as failed every student with an incomplete group. Those periods distort the training.
 - **L-04 One process.** The CE1 queue and the reevaluation job live in memory. A restart loses what is pending (a reevaluation recovers it), and with several API instances the progress is only known by the one that runs it. The data stays correct in both cases because the locks are in the database.
-- **L-05 No time trigger.** MISS grows when a due date passes, but it is recalculated only with the next grade or a reevaluation (SUG-02).
+- **L-05 No time trigger.** ~~MISS grows when a due date passes, but it is recalculated only with the next grade or a reevaluation (SUG-02).~~ Solved by the daily job (§10).
 - **L-06 Model vs. rules.** After activating or deactivating a model, stored assessments keep the old method until the next grade or a reevaluation.
 - **L-07** The date picker of P-04 uses the browser's format; the other dates are dd/mm/aaaa.
 - **L-08** `docs/tareas markdown/` is not in version control; it was left as it was.
+
+## 10. Feedback changes
+
+Change request: `docs/proposal/prompt_SATA_configurabilidad.md`. Branch `feature/sata-configurable`. Migrations `20261208100000_sata_configurable_criteria`, `20261208100100_risk_model_contributions` and `20261208100200_risk_criteria_career_cascade`. All three are additive: no grade, assessment or alert row is deleted, and the replaced columns stay (nullable and marked deprecated). Existing rows are backfilled: LOW → Bajo, MEDIUM → Moderado, HIGH → Alto; the index of a legacy assessment is its probability × 100; the old intervention types map to catalog items with the same code; and the audited alert transitions are copied into `risk_alert_events`.
+
+| Feedback | What was implemented | Where (tables, endpoints, screens) | Spec items superseded | Open points |
+| --- | --- | --- | --- | --- |
+| FB-1 Configurable criteria | Criteria are rows: indicator, operator, threshold, points, floor (`min_severity`), `forces_alert`, `window_days`, evaluation-type filter, late as absence. They are global, and a career can override them by code. Band rule per indicator group, index = min(100, Σ counted points). System criterion REQ_UNREACHABLE. New indicators: ABSENCE_COUNT, ABSENCE_PCT, CONSECUTIVE_ABSENCES, LATE_SUBMISSIONS, MISS_PCT. Attendance module with CSV import. Daily job | `risk_criteria`, `attendance_sessions`, `attendance_records`, `system_settings.risk_last_daily_run_at`. `GET/PUT /early-warning/config`, `POST /config/simulate`, `POST /daily-job/run`, `/attendance/*`. P-06 «Criterios», group tab «Asistencia» | T3 §8 RULES weights and R3/R5/R6 (RULES is now the criteria index); `attendance_ignores_min_evidence` (replaced by `forces_alert`); SUG-02 and L-05 | Thresholds tuned only on synthetic data. Late arrivals count as absences only per criterion |
+| FB-2 Severity levels | Configurable levels (Bajo 0–29, Moderado 30–49, Alto 50–74 opens alerts in 5 days, Crítico 75–100 opens alerts in 2 days). Severity = max(band, floors). Alerts escalate and de-escalate, auto-resolve when back at Bajo, reopen, and carry `response_due_at`. Overdue filters | `risk_severity_levels`; `risk_assessments.severity_id`, `risk_alerts.severity_id/response_due_at/escalated_at`; transitions ESCALATE and DE_ESCALATE. P-06 «Niveles de gravedad», P-02 columns and filters | `RiskLevel` LOW/MEDIUM/HIGH and the two probability thresholds; T3 §9.2 CS1 (now «severity changed») | — |
+| FB-3 Explainable score | «Índice de riesgo X/100» under RULES and «Probabilidad de reprobar X %» under MODEL. Every assessment stores the evaluated criteria, whether each one counted, the forced flag, the config version, and under MODEL the contribution of each indicator. «¿Cómo se calculó?» panel in P-03 and as a drawer in P-01. Versioned config. P-07: calibration chart and table, coefficients in plain words. Static help page | `risk_assessments.risk_index/triggered_criteria/forced_alert/config_version_id/model_contributions`, `risk_config_versions`. `GET /assessments/:id/explanation`, `GET /config/versions/:id`. `/alertas-riesgo/ayuda` | T4 §4.1 P-01/P-03 «factores» (now the full explanation) | RULES Brier is not reported (the index is not a probability) |
+| Follow-up standardization | Eight configurable catalogs. Structured interventions (type, channel, participants, duration, outcome, referral, causes, next follow-up, parent). Commitments with history. A catalog reason on resolve and dismiss, with a note when the item requires one. COMMITMENTS_MET is blocked while commitments are pending. Expiry cancels pending commitments. Daily reminders. Alert timeline. Effectiveness report | `risk_catalog_items`, `risk_intervention_causes`, `risk_commitments`, `risk_commitment_updates`, `risk_alert_events`, `risk_alerts.close_reason_item_id`. `GET /catalogs`, `POST/PATCH/DELETE /catalogs/items`, `PATCH /commitments/:id`, `GET /reports/effectiveness`. P-04, P-05, P-03 timeline, P-06 «Catálogos», `/alertas-riesgo/efectividad` | `InterventionType` enum; the free-text ≥ 10 rule for every note; `ck_risk_alert_note` and `ck_risk_intervention_notes` (dropped, now checked per item by the API) | Pass rates in the report are descriptive, not causal |
+
+### 10.1 Final defaults and tuning evidence
+
+`npm run sata:tune` (`apps/backend/scripts/tune-sata-defaults.ts`) runs each variant on 3 seeds of the synthetic cohort: 30,504 enrollments, 23.1 % failed and a 7.7 % absence rate. At each cut (10, 30, 50 and 70 % of the weight graded) it measures the share of enrollments with an alert (severity that opens alerts with evidence, or forced), recall and precision of those alerts for failing, and the AUC of the index. `npm run sata:evaluate` reports the same for the defaults and how often each criterion fires.
+
+| Variant | Cut | Alerts % | Recall % | Precision % | AUC |
+| --- | --- | --- | --- | --- | --- |
+| **Defaults (§1.3)** | 10 | 5.8 | 14.5 | 59.0 | 0.732 |
+| **Defaults** | 30 | 20.0 | 55.1 | 64.8 | 0.839 |
+| **Defaults** | 50 | 22.7 | 61.6 | 63.7 | 0.852 |
+| **Defaults** | 70 | 26.0 | 81.6 | 73.7 | 0.952 |
+| Without attendance criteria | 50 | 15.5 | 49.3 | 74.6 | 0.840 |
+| ABS_3 at 4 absences | 50 | 21.2 | 59.1 | 65.6 | — |
+| MISS_1 off | 50 | 20.5 | 56.5 | 64.6 | — |
+| No `forces_alert` | 10 | 5.1 | 12.4 | — | — |
+| Alto from 40 | 50 | 30.0 | 72.4 | 56.7 | — |
+| Alto from 60 | 50 | 18.3 | 51.9 | 66.8 | — |
+
+**Decision: keep the §1.3 criteria and the bands Bajo 0–29, Moderado 30–49, Alto 50–74 and Crítico 75–100.**
+
+- Moving Alto to 40 adds 11 points of recall but alerts on 30 % of enrollments, at 57 % precision. Moving it to 60 loses 10 points of recall for 3 points of precision. 50 balances the workload.
+- Attendance criteria add 12 points of recall at 50 %, and `forces_alert` is the only path to an alert before the evidence threshold. Without it, 0 alerts open at the 10 % cut, against 0.7 % of enrollments with the defaults.
+- Raising ABS_3 to 4 absences or dropping MISS_1 trades recall for under 2 points of precision. Not worth it.
+- Firing at 50 % (seed 1): MISS_1 fires on 40.6 % of enrollments, which is why it is worth only 10 points. ABS_PCT_15 and ABS_PCT_25 never counted, because in the band rule ABS_5 and ABS_3 always reach as many points first. They are kept for groups with few sessions, where a percentage fires before a count; their floor still applies. REQ_UNREACHABLE fires on 0.9 %, and 100 % of those fail. 92 % of AVG_LT_50 cases fail.
+- Model gate on the same cohort: `canActivate` is true. At 50 % the model's AUC is 0.894, against 0.836 for the index.
+
+These numbers come from synthetic data (L-01). Repeat `sata:tune` with real closed periods before trusting them.
+
+### 10.2 Attendance
+
+AcademiCore had no attendance data, so the module was added:
+
+- `attendance_sessions` and `attendance_records`, as specified;
+- an «Asistencia» tab in the teacher's group page (`?tab=asistencia`): a date, one row per student (Presente, Falta, Tardanza, Justificada) and «Guardar asistencia»;
+- a CSV import (`código,fecha,estado`, header optional, comma or semicolon, up to 2 MB). It is all or nothing and lists every error.
+
+Saving or importing reevaluates the affected students, like CE1. Justified absences never count. The percentage indicators divide by the sessions recorded, not by the planned ones (DEV-46).
+
+### 10.3 Criteria or indicators not supported
+
+- **`attendance_ignores_min_evidence`**: not added. It is replaced by `forces_alert` per criterion, as §1.3 asks (DEV-39).
+- **Windows** (`window_days`) apply only to absence and submission indicators. The others (AVG, GPA, ATT…) have no meaningful date per event, so the API rejects a window on them.
+- **Evaluation-type filter** applies only to MISS, MISS_PCT and LATE_SUBMISSIONS.
+- **Planned sessions**: there is no class calendar, so ABSENCE_PCT cannot use planned sessions as its denominator (DEV-46).
+
+### 10.4 P-06 and «¿Cómo se calculó?»
+
+**P-06** is at `/configuracion` → «Alerta temprana» for ADMIN, and read-only at `/alertas-riesgo/configuracion` for COORDINATOR. The whole configuration is one draft. A bar shows «Cambios sin guardar», «Descartar» and «Guardar cambios». Each save is a new version and an audit log.
+
+- **General**: SATA on/off, minimum evidence (≤ 100 − passing grade), credits reference, and reevaluation of a period.
+- **Criterios**: a career selector (Global or a career). The table lists code, name, condition in words («Faltas ≥ 3 en los últimos 14 días»), points, floor, «abre alerta» and active. In a career, overridden rows are marked and can be reverted to the global one. The dialog validates like the API and previews the explanation text. «Restaurar valores por defecto».
+- **Niveles de gravedad**: a coloured bar with the bands, and one editable row per level (name, colour, rank, start, opens alert, auto-resolves, notify teacher and coordinators, response days, active). It validates on the client. «Agregar nivel» and «Restaurar valores por defecto».
+- **Simulación**: period and career. «Simular» evaluates the draft without writing and shows totals (would open, reopen, escalate, de-escalate, resolve, without evidence), a bar chart and a table of enrollments by severity, current vs. draft. «Guardar y reevaluar».
+- **Catálogos**: one accordion per catalog. Edit the label, «requiere nota» and active; add items. System items and items in use cannot be deleted. Changes apply at once and are audited.
+
+**«¿Cómo se calculó?»** is in P-03 as a section and in P-01 as a drawer opened from the score. It shows:
+
+- **Header**: the score, the severity, the date, and the config version (or «antes de los criterios configurables» for legacy rows).
+- **Under MODEL**: the model version, the calibration sentence («de cada 10 estudiantes con un valor similar, N reprobaron») and the indicators that pushed the probability most. The criteria below explain the situation but do not add to the probability.
+- **1. Criterios que se cumplen**: name, condition, value and points. Criteria not counted under the band rule are struck through, with «no suma: ya cuenta otro criterio del mismo indicador». A final row gives the sum and the cap at 100.
+- **2. Banda y gravedad**: the band the score falls in, any floor that raised it (and which criteria set it), and whether the level opens alerts.
+- **3. Evidencia**: graded weight vs. minimum, and whether a criterion forced the alert.
+- **Indicadores**: the values measured.
+
+It links to `/alertas-riesgo/ayuda`. The E2E suite attaches screenshots: «P-06 Criterios», «P-06 Simulación», «P-01 explicación», «Asistencia», «Efectividad».
+
+### 10.5 Changes from the change request (DEV-xx)
+
+| ID | Request reference | What it said | What was implemented | Why |
+| --- | --- | --- | --- | --- |
+| DEV-37 | §6, §8 «destructive migrations» | Replace `level`, `type` and the thresholds | Columns kept, nullable, marked deprecated; data backfilled | No stop needed: nothing destructive. They can be dropped in a later release |
+| DEV-38 | §1.3 «add a `group` column or derive it» | Either | Derived from the indicator (ATTENDANCE: ABSENCE_*, CONSECUTIVE_ABSENCES; MISSED_WORK: MISS, MISS_PCT; otherwise the indicator) | A column would let an admin break the band rule by mistake |
+| DEV-39 | §4 General tab | `attendance_ignores_min_evidence` | Omitted | §1.3 replaces it with `forces_alert` per criterion |
+| DEV-40 | §2.3 | Open on reaching an alerting level | The first opening is not gated on CS1 (a severity change); later updates are | A forced alert with insufficient evidence must still open the first time |
+| DEV-41 | §2.2 | Severity = max(band, floors) | With insufficient evidence and a forced alert, only the floors of the forcing criteria count | The band of an index built on 10 % of the weight is noise; the forcing criterion is the reason |
+| DEV-42 | §1.3 decided results | — | A decided PASS fires no criterion; a decided FAIL fires only REQ_UNREACHABLE | Keeps «already passed» students out of the inbox, as DEV-05 |
+| DEV-43 | §3.3 P-07 | Compare with RULES | The RULES column shows the index AUC; its Brier is not reported | The index is not a probability |
+| DEV-44 | §3.2 | Snapshot of the config | Floors are stored by level code (`minSeverityCode`) in the snapshot | Survives renaming or re-creating a level |
+| DEV-45 | §4 | Edit criteria and levels | `PUT /config` takes the whole configuration; levels and criteria without an id are matched by code (and scope) | One version per save, atomic validation; «Restaurar valores por defecto» works without ids |
+| DEV-46 | §1.1 ABSENCE_PCT | % of sessions | % of **recorded** sessions | There is no class calendar |
+| DEV-47 | — | — | `risk_criteria.career_id` ON DELETE CASCADE (new migration) | With SET NULL, deleting a career turned an override into a duplicate global criterion (unique violation) |
+| DEV-48 | §3.3 P-07 | Coefficients in plain words | One sentence per indicator: «Cuando «Promedio actual» sube 14, la posibilidad de reprobar se divide por 2.0» (step = 1 SD, odds ratio) | Readable without statistics; ordered by influence |
+| DEV-49 | — | — | Demo-seed cleanup restricted to `DEMO-SATA-` students | It deleted rows of an unrelated student sharing the e-mail domain |
+| DEV-50 | — | — | `express.json` limit raised to 3 MB only for the attendance import | The default 100 kB rejected CSVs the DTO allows (2 MB) |
+| DEV-51 | §1.3 | ABS_PCT_15/25 | Kept, though they never count under the defaults on the cohort | See §10.1; useful with few sessions |
+
+### 10.6 Tests
+
+- **Unit** (`npx vitest run`, 159 passing). `criteria.test.ts` covers scope, the band rule, floors, the cap, skipped criteria, decided results, band edges, `forces_alert`, windows, MISS_PCT, the explanation and validation. `alert-transitions.test.ts` covers escalate and de-escalate. `followup.test.ts` covers intervention requirements, notes, the CSV parser, the calibration sentence and the coefficient text. `assessment.test.ts` and `model.test.ts` were updated.
+- **Integration** (`RUN_INTEGRATION=1`, 40 passing): the decision matrix with severities, plus a «feedback changes» block. It covers attendance forcing an alert, all-or-nothing CSV import, escalation, commitments and expiry, catalogs, config validate/simulate/save/version/audit, career overrides, the daily job, the explanation and the effectiveness report.
+- **Demo** (`seed-sata-demo.ts`): the 14 scenarios pass with catalog-based steps and attendance.
+- **E2E** (`tests/visual/sata.e2e.spec.ts`): updated for severity, the explanation drawer, the attendance tab, the structured P-04, P-05 reasons, the P-06 tabs, simulation, effectiveness and help.

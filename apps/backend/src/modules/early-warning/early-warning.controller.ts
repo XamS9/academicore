@@ -2,16 +2,25 @@ import type { NextFunction, Request, RequestHandler, Response } from "express";
 import { z } from "zod";
 import { alertsService } from "./alerts/alerts.service";
 import { assessmentService } from "./assessment/assessment.service";
+import { catalogsService } from "./catalogs/catalogs.service";
+import { riskConfigService } from "./config/config.service";
 import {
   AcknowledgeAlertDto,
   AlertsQueryDto,
   AssignCareersDto,
+  CloseAlertDto,
+  CreateCatalogItemDto,
   CreateInterventionDto,
-  DismissAlertDto,
+  EffectivenessQueryDto,
   ReassessDto,
-  ResolveAlertDto,
+  SaveConfigDto,
+  SimulateDto,
   TrainModelDto,
+  UpdateCatalogItemDto,
+  UpdateCommitmentDto,
 } from "./early-warning.dto";
+import { runDailyJob } from "./followup/daily-job";
+import { effectivenessService } from "./queries/effectiveness.service";
 import { earlyWarningService } from "./early-warning.service";
 import { interventionsService } from "./interventions/interventions.service";
 import { modelService } from "./model/model.service";
@@ -49,6 +58,11 @@ class EarlyWarningController {
   );
   getAlert = handle(200, (req) => riskQueriesService.getAlert(param(req, "id"), req.user!));
   getGroupRisk = handle(200, (req) => riskQueriesService.getGroupRisk(param(req, "groupId"), req.user!));
+  explainAssessment = handle(200, (req) => riskQueriesService.explainAssessment(param(req, "id"), req.user!));
+  effectiveness = handle(200, (req) =>
+    effectivenessService.report(EffectivenessQueryDto.parse(req.query), req.user!),
+  );
+  listCatalogs = handle(200, (req) => catalogsService.list(req.query.includeInactive === "true"));
 
   // 3.0 and 4.0 — every action answers with the updated detail
   acknowledge = handle(200, async (req) => {
@@ -58,13 +72,23 @@ class EarlyWarningController {
   });
   resolve = handle(200, async (req) => {
     const id = param(req, "id");
-    await alertsService.resolve(id, req.user!, ResolveAlertDto.parse(req.body).note);
+    const dto = CloseAlertDto.parse(req.body);
+    await alertsService.resolve(id, req.user!, dto.reasonItemId, dto.note);
     return riskQueriesService.getAlert(id, req.user!);
   });
   dismiss = handle(200, async (req) => {
     const id = param(req, "id");
-    await alertsService.dismiss(id, req.user!, DismissAlertDto.parse(req.body).reason);
+    const dto = CloseAlertDto.parse(req.body);
+    await alertsService.dismiss(id, req.user!, dto.reasonItemId, dto.note);
     return riskQueriesService.getAlert(id, req.user!);
+  });
+  updateCommitment = handle(200, async (req) => {
+    const alertId = await interventionsService.updateCommitment(
+      param(req, "id"),
+      UpdateCommitmentDto.parse(req.body),
+      req.user!,
+    );
+    return riskQueriesService.getAlert(alertId, req.user!);
   });
   createIntervention = handle(201, async (req) => {
     const id = param(req, "id");
@@ -84,6 +108,27 @@ class EarlyWarningController {
   deactivateModel = handle(200, (req) => modelService.setActive(param(req, "id"), false, req.user!.sub));
 
   // 8.0
+  getConfig = handle(200, () => riskConfigService.get());
+  getConfigVersion = handle(200, (req) => riskConfigService.getVersion(param(req, "id")));
+  saveConfig = handle(200, async (req) => {
+    const saved = await riskConfigService.save(SaveConfigDto.parse(req.body), req.user!.sub);
+    return { ...saved, ...(await riskConfigService.get()) };
+  });
+  simulate = handle(200, (req) => {
+    const dto = SimulateDto.parse(req.body);
+    return riskConfigService.simulate(dto.academicPeriodId, dto.careerId, dto.config);
+  });
+  createCatalogItem = handle(201, (req) =>
+    catalogsService.create(CreateCatalogItemDto.parse(req.body), req.user!.sub),
+  );
+  updateCatalogItem = handle(200, (req) =>
+    catalogsService.update(param(req, "id"), UpdateCatalogItemDto.parse(req.body), req.user!.sub),
+  );
+  deleteCatalogItem = handle(200, async (req) => {
+    await catalogsService.remove(param(req, "id"), req.user!.sub);
+    return { deleted: true };
+  });
+  runDailyJob = handle(200, () => runDailyJob());
   listCoordinators = handle(200, () => earlyWarningService.listCoordinators());
   assignCareers = handle(200, (req) =>
     earlyWarningService.assignCareers(

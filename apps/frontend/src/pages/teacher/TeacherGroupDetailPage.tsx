@@ -13,14 +13,18 @@ import AssignmentIcon from "@mui/icons-material/Assignment";
 import GradingIcon from "@mui/icons-material/Grading";
 import MenuBookIcon from "@mui/icons-material/MenuBook";
 import NotificationsActiveIcon from "@mui/icons-material/NotificationsActive";
+import EventAvailableIcon from "@mui/icons-material/EventAvailable";
 import { groupsService } from "../../services/groups.service";
+import GroupAttendancePanel from "./panels/GroupAttendancePanel";
 import GroupContentPanel from "./panels/GroupContentPanel";
 import GroupEvaluationsPanel from "./panels/GroupEvaluationsPanel";
 import GroupGradesPanel from "./panels/GroupGradesPanel";
 import GroupRiskPanel from "./panels/GroupRiskPanel";
 import GroupSyllabusPanel from "./panels/GroupSyllabusPanel";
 
-const RISK_TAB = 4;
+const ATTENDANCE_TAB = 4;
+const RISK_TAB = 5;
+const tabFromQuery = (q: string | null) => (q === "riesgo" ? RISK_TAB : q === "asistencia" ? ATTENDANCE_TAB : 0);
 
 interface GroupDetail {
   id: string;
@@ -39,10 +43,10 @@ export default function TeacherGroupDetailPage() {
   // The risk notification links straight to its tab.
   const [searchParams] = useSearchParams();
   const requestedTab = searchParams.get("tab");
-  const [tab, setTab] = useState(requestedTab === "riesgo" ? RISK_TAB : 0);
+  const [tab, setTab] = useState(tabFromQuery(requestedTab));
 
   useEffect(() => {
-    if (requestedTab === "riesgo") setTab(RISK_TAB);
+    if (requestedTab) setTab(tabFromQuery(requestedTab));
   }, [requestedTab, groupId]);
 
   useEffect(() => {
@@ -124,6 +128,11 @@ export default function TeacherGroupDetailPage() {
             label="Temario"
           />
           <Tab
+            icon={<EventAvailableIcon fontSize="small" />}
+            iconPosition="start"
+            label="Asistencia"
+          />
+          <Tab
             icon={<NotificationsActiveIcon fontSize="small" />}
             iconPosition="start"
             label="Riesgo"
@@ -136,6 +145,7 @@ export default function TeacherGroupDetailPage() {
       {tab === 1 && <GroupGradesPanel groupId={groupId} />}
       {tab === 2 && <GroupContentPanel groupId={groupId} periodStartDate={group?.academicPeriod?.startDate} />}
       {tab === 3 && <GroupSyllabusPanel groupId={groupId} />}
+      {tab === ATTENDANCE_TAB && <GroupAttendancePanel groupId={groupId} />}
       {tab === RISK_TAB && <GroupRiskPanel groupId={groupId} />}
     </Box>
   );

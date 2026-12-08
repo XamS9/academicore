@@ -2,13 +2,14 @@ import { randomUUID } from "node:crypto";
 import { Prisma, type PeriodStatus } from "@prisma/client";
 import type { Db, EnrollmentKey } from "./enrollment-selector";
 import { keyOf } from "./enrollment-selector";
+import { currentVersion, toRiskConfig } from "../config/config.repository";
 import {
   INDICATOR_CODES,
   type ActiveModel,
+  type AttendanceStatus,
   type ClassifiedResult,
   type EnrollmentToAssess,
   type HistoryInput,
-  type Level,
   type LogisticSpec,
   type PartialInput,
   type RiskConfig,
@@ -69,31 +70,26 @@ export async function loadEnrollments(tx: Tx, keys: EnrollmentKey[]): Promise<Lo
 export interface RiskSettings extends RiskConfig {
   enabled: boolean;
   maxEvaluationWeight: number;
+  configVersion: number;
 }
 
+/**
+ * Parameters of 2.0. Criteria, levels, minimum evidence and credits come from the
+ * configuration version in force, so an assessment is always computed with exactly
+ * the snapshot it is stamped with.
+ */
 export async function loadRiskSettings(db: Db): Promise<RiskSettings | null> {
   const s = await db.systemSettings.findFirst({
-    select: {
-      passingGrade: true,
-      maxEvaluationWeight: true,
-      riskEnabled: true,
-      riskMinGradedWeightPct: true,
-      riskMediumThreshold: true,
-      riskHighThreshold: true,
-      riskMaxCreditsReference: true,
-    },
+    select: { passingGrade: true, maxEvaluationWeight: true, riskEnabled: true },
   });
-  return (
-    s && {
-      enabled: s.riskEnabled,
-      passingGrade: Number(s.passingGrade),
-      maxEvaluationWeight: Number(s.maxEvaluationWeight),
-      minGradedWeightPct: Number(s.riskMinGradedWeightPct),
-      mediumThreshold: Number(s.riskMediumThreshold),
-      highThreshold: Number(s.riskHighThreshold),
-      maxCreditsReference: s.riskMaxCreditsReference,
-    }
-  );
+  if (!s) return null;
+  const version = await currentVersion();
+  return {
+    ...toRiskConfig(version.snapshot, Number(s.passingGrade), version.id),
+    enabled: s.riskEnabled,
+    maxEvaluationWeight: Number(s.maxEvaluationWeight),
+    configVersion: version.version,
+  };
 }
 
 export async function loadActiveModel(db: Db): Promise<ActiveModel | null> {
@@ -143,7 +139,7 @@ export async function loadInputs(
   });
   const evaluations = await db.evaluation.findMany({
     where: { groupId: { in: groupIds } },
-    select: { id: true, groupId: true, weight: true, maxScore: true, dueDate: true },
+    select: { id: true, groupId: true, evaluationTypeId: true, weight: true, maxScore: true, dueDate: true },
   });
   const grades = await db.grade.findMany({
     where: ofBatch,
@@ -151,7 +147,11 @@ export async function loadInputs(
   });
   const submissions = await db.studentSubmission.findMany({
     where: ofBatch,
-    select: { studentId: true, evaluationId: true },
+    select: { studentId: true, evaluationId: true, submittedAt: true },
+  });
+  const attendance = await db.attendanceRecord.findMany({
+    where: { studentId: { in: studentIds }, session: { groupId: { in: groupIds } } },
+    select: { studentId: true, status: true, session: { select: { groupId: true, sessionDate: true } } },
   });
   const records = await db.academicRecord.findMany({
     where: { studentId: { in: studentIds } },
@@ -189,6 +189,7 @@ export async function loadInputs(
   const recordsByStudent = groupBy(records, (r) => r.studentId);
   const prerequisitesBySubject = groupBy(prerequisites, (p) => p.subjectId);
   const loadByStudent = groupBy(load, (l) => `${l.enrollment.studentId}:${l.enrollment.academicPeriodId}`);
+  const attendanceByKey = groupBy(attendance, (a) => `${a.studentId}:${a.session.groupId}`);
 
   return new Map(
     loaded.map(({ enrollment: e, periodStatus }) => {
@@ -201,6 +202,7 @@ export async function loadInputs(
           partial: {
             evaluations: (evaluationsByGroup.get(e.groupId) ?? []).map((ev) => ({
               id: ev.id,
+              typeId: ev.evaluationTypeId,
               weight: Number(ev.weight),
               maxScore: Number(ev.maxScore),
               dueDate: ev.dueDate,
@@ -210,9 +212,13 @@ export async function loadInputs(
               score: Number(g.score),
               gradedAt: g.gradedAt,
             })),
-            submittedEvaluationIds: new Set(
-              (submissionsByKey.get(key) ?? []).map((s) => s.evaluationId),
+            submissions: new Map(
+              (submissionsByKey.get(key) ?? []).map((s) => [s.evaluationId, s.submittedAt]),
             ),
+            attendance: (attendanceByKey.get(key) ?? []).map((a) => ({
+              date: a.session.sessionDate,
+              status: a.status as AttendanceStatus,
+            })),
             // In GRADING the evaluation plan is final, as in the final-grade rule.
             plannedWeight: periodStatus === "OPEN" ? settings.maxEvaluationWeight : 0,
             asOf,
@@ -241,18 +247,23 @@ export async function loadInputs(
   );
 }
 
-/** Level of the last assessment with sufficient evidence of each enrollment. */
-export async function loadPreviousLevels(tx: Tx, keys: EnrollmentKey[]): Promise<Map<string, Level>> {
-  const rows = await tx.$queryRaw<{ student_id: string; group_id: string; level: Level }[]>`
-    SELECT k.student_id, k.group_id, last.level::text AS level
+/**
+ * Severity of the last assessment 3.0 could act on (sufficient evidence or a criterion
+ * that forces the alert), by enrollment. Legacy rows count through their mapped severity.
+ */
+export async function loadPreviousSeverities(tx: Tx, keys: EnrollmentKey[]): Promise<Map<string, string>> {
+  const rows = await tx.$queryRaw<{ student_id: string; group_id: string; code: string }[]>`
+    SELECT k.student_id, k.group_id, last.code
     FROM unnest(${keys.map((k) => k.studentId)}::uuid[], ${keys.map((k) => k.groupId)}::uuid[])
       AS k(student_id, group_id)
     CROSS JOIN LATERAL (
-      SELECT level FROM risk_assessments a
-      WHERE a.student_id = k.student_id AND a.group_id = k.group_id AND a.sufficient_evidence
+      SELECT s.code FROM risk_assessments a
+      JOIN risk_severity_levels s ON s.id = a.severity_id
+      WHERE a.student_id = k.student_id AND a.group_id = k.group_id
+        AND (a.sufficient_evidence OR a.forced_alert)
       ORDER BY a.computed_at DESC LIMIT 1
     ) last`;
-  return new Map(rows.map((r) => [`${r.student_id}:${r.group_id}`, r.level]));
+  return new Map(rows.map((r) => [`${r.student_id}:${r.group_id}`, r.code]));
 }
 
 const decimal = (v: number | null, digits: number, limit: number) =>
@@ -265,6 +276,7 @@ export async function saveAssessments(
   tx: Tx,
   items: { enrollment: EnrollmentToAssess; result: ClassifiedResult }[],
   computedAt: Date,
+  configVersionId: string | null,
 ): Promise<Map<string, string>> {
   const ids = new Map(items.map((i) => [keyOf(i.enrollment), randomUUID() as string]));
   await tx.$executeRaw`
@@ -284,12 +296,22 @@ export async function saveAssessments(
       currentAvg: decimal(r.projection.AVG, 2, 999.99),
       requiredAvgRemaining: decimal(r.projection.REQ, 2, 99_999.99),
       projectedGrade: decimal(r.projection.projectedGrade, 2, 999.99),
-      probability: decimal(r.estimate.p, 4, 1)!,
-      level: r.level,
+      probability: decimal(r.estimate.p, 4, 1),
       method: r.estimate.method,
       sufficientEvidence: r.sufficientEvidence,
       features: Object.fromEntries(INDICATOR_CODES.map((c) => [c, rounded(r.features[c])])),
       factors: r.factors as unknown as Prisma.InputJsonValue,
+      riskIndex: decimal(r.riskIndex, 2, 100)!,
+      severityId: r.severity.id!,
+      forcedAlert: r.forcedAlert,
+      triggeredCriteria: r.triggered as unknown as Prisma.InputJsonValue,
+      configVersionId,
+      modelContributions:
+        r.estimate.method === "MODEL"
+          ? (Object.fromEntries(
+              Object.entries(r.estimate.contributions).map(([k, v]) => [k, rounded(v ?? null)]),
+            ) as Prisma.InputJsonValue)
+          : Prisma.DbNull,
     })),
   });
   return ids;

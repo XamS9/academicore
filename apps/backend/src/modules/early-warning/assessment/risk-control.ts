@@ -1,4 +1,4 @@
-import type { DecidedOutcome, Level } from "./types";
+import type { DecidedOutcome } from "./types";
 
 export type RiskEvent = "CE1" | "CE2" | "CE3";
 export type ControlRule = "R1" | "R2" | "R3" | "R4" | "R5" | "R6" | "R7";
@@ -36,13 +36,14 @@ export function selectRule(event: RiskEvent, c: ControlConditions): ControlRule 
 }
 
 /**
- * CS1 «nivel cambió». `previousLevel` is the level of the last assessment that had
- * sufficient evidence; null (none yet) counts as different.
+ * CS1 «la gravedad cambió». `previousSeverity` is the severity code of the last
+ * assessment 3.0 could act on (sufficient evidence, or a criterion that forces the
+ * alert); null (none yet) counts as different.
  */
-export function signalsLevelChange(
-  sufficientEvidence: boolean,
-  previousLevel: Level | null,
-  level: Level,
+export function signalsSeverityChange(
+  alertRelevant: boolean,
+  previousSeverity: string | null,
+  severity: string,
 ): boolean {
-  return sufficientEvidence && previousLevel !== level;
+  return alertRelevant && previousSeverity !== severity;
 }

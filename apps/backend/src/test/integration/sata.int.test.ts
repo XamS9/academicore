@@ -5,6 +5,7 @@
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import jwt from "jsonwebtoken";
+import type { Prisma } from "@prisma/client";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const run = process.env.RUN_INTEGRATION === "1";
@@ -83,6 +84,24 @@ describe.skipIf(!run)("integration: SATA", () => {
     return r;
   }
   const alertOf = (studentId: string) => prisma.riskAlert.findFirst({ where: { studentId } });
+  /** Severity code of the student's alert. */
+  const severityOf = async (studentId: string) =>
+    (await prisma.riskAlert.findFirst({ where: { studentId }, include: { severity: true } }))?.severity.code ?? null;
+  const latestOf = (studentId: string) =>
+    prisma.riskAssessment.findFirstOrThrow({ where: { studentId, isLatest: true }, include: { severity: true } });
+  /** Catalog item id by catalog and code. */
+  let items: Record<string, string> = {};
+  const item = (catalog: string, code: string) => items[`${catalog}.${code}`];
+  const today = () => new Date().toISOString().slice(0, 10);
+  const intervention = (over: Record<string, unknown> = {}) => ({
+    typeId: item("INTERVENTION_TYPE", "TUTORING"),
+    outcomeId: item("INTERVENTION_OUTCOME", "NO_ACTION_NEEDED"),
+    performedOn: today(),
+    notes: "Tutoría semanal con el monitor",
+    ...over,
+  });
+  const resolveBody = (code = "PERFORMANCE_IMPROVED", note: string | null = null) => ({ reasonItemId: item("RESOLVE_REASON", code), note });
+  const dismissBody = (code = "GRADE_ERROR", note: string | null = null) => ({ reasonItemId: item("DISMISS_REASON", code), note });
   const auditOf = async (id: string) =>
     (await prisma.auditLog.findMany({ where: { entityType: "risk_alert", entityId: id }, orderBy: { createdAt: "asc" } })).map(
       (a) => ({ action: a.action, by: a.performedBy, ...(a.newValues as { transition: string; status: string }) }),
@@ -104,6 +123,10 @@ describe.skipIf(!run)("integration: SATA", () => {
     [admin, teacher, otherTeacher, coordinator, otherCoordinator, studentUser] = await Promise.all(
       (["ADMIN", "TEACHER", "TEACHER", "COORDINATOR", "COORDINATOR", "STUDENT"] as const).map(user),
     );
+    await prisma.riskCriterion.deleteMany({ where: { career: { name: "Carrera SATA" } } });
+    items = Object.fromEntries(
+      (await prisma.riskCatalogItem.findMany()).map((i) => [`${i.catalog}.${i.code}`, i.id]),
+    );
     teacherId = (await prisma.teacher.create({ data: { userId: teacher.id, employeeCode: next() } })).id;
     await prisma.teacher.create({ data: { userId: otherTeacher.id, employeeCode: next() } });
     expect((await call(admin, "PUT", `/early-warning/coordinators/${coordinator.id}/careers`, { careerIds: [careerId] })).status).toBe(200);
@@ -113,7 +136,7 @@ describe.skipIf(!run)("integration: SATA", () => {
   beforeEach(async () => {
     await prisma.systemSettings.update({
       where: { id: originalSettings.id },
-      data: { passingGrade: 60, maxEvaluationWeight: 100, riskEnabled: true, riskMinGradedWeightPct: 20, riskMediumThreshold: 0.35, riskHighThreshold: 0.6, riskMaxCreditsReference: 30 },
+      data: { passingGrade: 60, maxEvaluationWeight: 100, riskEnabled: true, riskMinGradedWeightPct: 20, riskMaxCreditsReference: 30 },
     });
   });
 
@@ -131,7 +154,17 @@ describe.skipIf(!run)("integration: SATA", () => {
     });
     const inPeriods = { academicPeriodId: { in: created.periods } };
     const byUser = { userId: { in: created.users } };
+    await prisma.riskCommitmentUpdate.deleteMany({ where: { commitment: { alert: inPeriods } } });
+    await prisma.riskCommitment.deleteMany({ where: { alert: inPeriods } });
+    await prisma.riskInterventionCause.deleteMany({ where: { intervention: { alert: inPeriods } } });
     await prisma.riskIntervention.deleteMany({ where: { alert: inPeriods } });
+    await prisma.riskAlertEvent.deleteMany({ where: { alert: inPeriods } });
+    // Items the catalogs test creates (also those left by earlier runs, now unreferenced).
+    await prisma.riskCatalogItem.deleteMany({
+      where: { isSystem: false, code: { startsWith: "T_" }, label: "Causa de prueba", interventionCauses: { none: {} } },
+    });
+    await prisma.attendanceRecord.deleteMany({ where: { session: { group: inPeriods } } });
+    await prisma.attendanceSession.deleteMany({ where: { group: inPeriods } });
     await prisma.riskAlert.deleteMany({ where: inPeriods });
     await prisma.riskAssessment.deleteMany({ where: inPeriods });
     await prisma.academicRecord.deleteMany({ where: inPeriods });
@@ -188,7 +221,10 @@ describe.skipIf(!run)("integration: SATA", () => {
       expect(rows.map((r) => r.isLatest)).toEqual([false, true]);
       expect(Number(rows[1].gradedWeightPct)).toBe(30);
       expect(Number(rows[1].requiredAvgRemaining)).toBeCloseTo((6000 - 1500) / 70, 1);
-      expect(Object.keys(rows[1].features as object)).toHaveLength(11);
+      expect(Object.keys(rows[1].features as object)).toHaveLength(16);
+      expect(rows[1].configVersionId).not.toBeNull();
+      expect(Number(rows[1].riskIndex)).toBe(20); // AVG 50 < 60 → 20 points
+      expect((rows[1].triggeredCriteria as { code: string }[]).map((t) => t.code)).toEqual(["AVG_LT_60"]);
       expect((rows[1].factors as { text: string }[]).at(-1)!.text).toBe("Necesita 65 en el 70 % restante");
       expect(rows[1].method).toBe("RULES");
     });
@@ -260,7 +296,7 @@ describe.skipIf(!run)("integration: SATA", () => {
       expect(started.status).toBe(202);
       let job = started.body;
       while (job.status === "RUNNING") job = (await call(admin, "GET", `/early-warning/reassess/${job.id}`)).body;
-      expect(job).toMatchObject({ status: "DONE", total: 3, processed: 3, summary: { evaluated: 3, levelChanges: 3, failed: 0 } });
+      expect(job).toMatchObject({ status: "DONE", total: 3, processed: 3, summary: { evaluated: 3, severityChanges: 3, failed: 0 } });
       expect(job.summary.alertsOpened).toBe(await prisma.riskAlert.count({ where: { academicPeriodId: c.period.id } }));
       await prisma.academicPeriod.update({ where: { id: c.period.id }, data: { status: "CLOSED" } });
       expect((await call(admin, "POST", "/early-warning/reassess", { academicPeriodId: c.period.id })).status).toBe(400);
@@ -272,8 +308,12 @@ describe.skipIf(!run)("integration: SATA", () => {
       const c = await course([50, 50]);
       await grade(c.s.id, c.e[0], 5);
       const alert = (await alertOf(c.s.id))!;
-      expect(alert).toMatchObject({ status: "OPEN", level: "HIGH", assignedTo: null });
-      expect(await auditOf(alert.id)).toMatchObject([{ action: "STATUS_CHANGE", transition: "T1", by: null }]);
+      expect(alert).toMatchObject({ status: "OPEN", assignedTo: null });
+      expect(await severityOf(c.s.id)).toBe("CRITICO");
+      // Crítico: 2 days to respond
+      expect(alert.responseDueAt!.getTime() - alert.openedAt.getTime()).toBeCloseTo(2 * 86_400_000, -4);
+      expect(await auditOf(alert.id)).toMatchObject([{ action: "STATUS_CHANGE", transition: "T1", by: null, reasonCode: "GRADE_UNREACHABLE" }]);
+      expect(await prisma.riskAlertEvent.count({ where: { alertId: alert.id } })).toBe(1);
       const sent = await prisma.notification.findMany({ where: { type: "RISK_ALERT", relatedEntityId: { in: [alert.id, c.group.id] } } });
       expect(sent.map((n) => [n.userId, n.relatedEntity]).sort()).toEqual([[coordinator.id, "risk_alert"], [teacher.id, "group"]].sort());
       await grade(c.s.id, c.e[0], 6);
@@ -290,16 +330,17 @@ describe.skipIf(!run)("integration: SATA", () => {
       expect((await call(coordinator, "PATCH", `${url}/acknowledge`, {})).body).toMatchObject({ status: "ACKNOWLEDGED", assignee: { id: coordinator.id } });
       expect((await call(coordinator, "PATCH", `${url}/acknowledge`, {})).status).toBe(409);
 
-      const intervention = { type: "TUTORING", performedOn: new Date().toISOString().slice(0, 10), notes: "Tutoría semanal con el monitor" };
       const future = new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10);
-      expect((await call(coordinator, "POST", `${url}/interventions`, { ...intervention, performedOn: future })).status).toBe(400);
-      expect((await call(coordinator, "POST", `${url}/interventions`, { ...intervention, notes: "corto     " })).status).toBe(400);
-      const done = await call(coordinator, "POST", `${url}/interventions`, intervention);
-      expect(done).toMatchObject({ status: 201, body: { status: "IN_INTERVENTION", interventions: [{ type: "TUTORING" }], actions: { dismiss: { allowed: false, reason: "No se puede descartar: tiene intervenciones" } } } });
-      expect((await call(coordinator, "POST", `${url}/interventions`, intervention)).body.interventions).toHaveLength(2);
-      expect((await call(coordinator, "PATCH", `${url}/dismiss`, { reason: "No corresponde al caso" })).status).toBe(409);
-      expect((await call(coordinator, "PATCH", `${url}/resolve`, { note: "corta" })).status).toBe(400);
-      expect((await call(coordinator, "PATCH", `${url}/resolve`, { note: "Mejoró tras dos tutorías" })).body.status).toBe("RESOLVED");
+      expect((await call(coordinator, "POST", `${url}/interventions`, intervention({ performedOn: future }))).status).toBe(400);
+      expect((await call(coordinator, "POST", `${url}/interventions`, intervention({ typeId: item("INTERVENTION_TYPE", "OTHER"), notes: "corto" }))).status).toBe(400);
+      expect((await call(coordinator, "POST", `${url}/interventions`, intervention({ typeId: item("RESOLVE_REASON", "OTHER") }))).status).toBe(400);
+      const done = await call(coordinator, "POST", `${url}/interventions`, intervention());
+      expect(done).toMatchObject({ status: 201, body: { status: "IN_INTERVENTION", interventions: [{ type: { code: "TUTORING" } }], actions: { dismiss: { allowed: false, reason: "No se puede descartar: tiene intervenciones" } } } });
+      expect((await call(coordinator, "POST", `${url}/interventions`, intervention())).body.interventions).toHaveLength(2);
+      expect((await call(coordinator, "PATCH", `${url}/dismiss`, dismissBody())).status).toBe(409);
+      expect((await call(coordinator, "PATCH", `${url}/resolve`, {})).status).toBe(400);
+      expect((await call(coordinator, "PATCH", `${url}/resolve`, resolveBody("OTHER", "corta"))).status).toBe(400);
+      expect((await call(coordinator, "PATCH", `${url}/resolve`, resolveBody("PERFORMANCE_IMPROVED"))).body.status).toBe("RESOLVED");
 
       // Down to MEDIUM or LOW and up to HIGH again → T8
       await grade(c.s.id, c.e[0], 100);
@@ -312,7 +353,7 @@ describe.skipIf(!run)("integration: SATA", () => {
       expect(close).toMatchObject({ status: 200, body: { expiredAlerts: 1 } });
       expect(await alertOf(c.s.id)).toMatchObject({ status: "EXPIRED", outcomePassed: false });
       expect((await auditOf(id)).map((a) => a.transition)).toEqual(["T1", "T2", "T3", "T5", "T8", "T7"]);
-      expect((await call(coordinator, "PATCH", `${url}/resolve`, { note: "Demasiado tarde ya" })).status).toBe(409);
+      expect((await call(coordinator, "PATCH", `${url}/resolve`, resolveBody())).status).toBe(409);
       // Repeating the hook changes nothing.
       expect((await call(admin, "POST", `/early-warning/periods/${c.period.id}/expire-alerts`)).body).toEqual({ expiredAlerts: 0 });
       // SATA never touches the student.
@@ -323,10 +364,11 @@ describe.skipIf(!run)("integration: SATA", () => {
       const c = await course([50, 50]);
       await grade(c.s.id, c.e[0], 5);
       const { id } = (await alertOf(c.s.id))!;
-      const r = await call(coordinator, "POST", `/early-warning/alerts/${id}/interventions`, { type: "MEETING", performedOn: "2026-01-01", notes: "Reunión con el estudiante" });
+      const r = await call(coordinator, "POST", `/early-warning/alerts/${id}/interventions`, intervention({ typeId: item("INTERVENTION_TYPE", "MEETING"), performedOn: "2026-01-01" }));
       expect(r.body).toMatchObject({ status: "IN_INTERVENTION", assignee: { id: coordinator.id } });
       await grade(c.s.id, c.e[0], 100);
-      expect(await alertOf(c.s.id)).toMatchObject({ status: "RESOLVED", level: "LOW", resolutionNote: expect.stringContaining("automáticamente") });
+      expect(await alertOf(c.s.id)).toMatchObject({ status: "RESOLVED", resolutionNote: expect.stringContaining("automáticamente") });
+      expect(await severityOf(c.s.id)).toBe("BAJO");
       await grade(c.s.id, c.e[1], 90);
       await call(admin, "PATCH", `/academic-periods/${c.period.id}/start-grading`);
       expect((await call(admin, "POST", `/academic-periods/${c.period.id}/close`, {})).body.expiredAlerts).toBe(0);
@@ -338,7 +380,7 @@ describe.skipIf(!run)("integration: SATA", () => {
       const c = await course([50, 50]);
       await grade(c.s.id, c.e[0], 5);
       const { id } = (await alertOf(c.s.id))!;
-      expect((await call(coordinator, "PATCH", `/early-warning/alerts/${id}/dismiss`, { reason: "Nota mal digitada" })).body.status).toBe("DISMISSED");
+      expect((await call(coordinator, "PATCH", `/early-warning/alerts/${id}/dismiss`, dismissBody())).body.status).toBe("DISMISSED");
       await grade(c.s.id, c.e[0], 100);
       expect((await alertOf(c.s.id))!.status).toBe("DISMISSED");
       await grade(c.s.id, c.e[0], 5);
@@ -372,8 +414,13 @@ describe.skipIf(!run)("integration: SATA", () => {
       const list = (await call(coordinator, "GET", `/early-warning/alerts?${q}`)).body;
       expect(list.total).toBe(3);
       expect(list.careers.map((c: { id: string }) => c.id)).toEqual([careerId]);
-      const ps = list.items.map((a: { probability: number }) => a.probability);
-      expect(ps).toEqual([...ps].sort((a, b) => b - a));
+      // Most severe first, then the highest index.
+      const keys = list.items.map((a: { severity: { rank: number }; score: number }) => a.severity.rank * 1000 + a.score);
+      expect(keys).toEqual([...keys].sort((a, b) => b - a));
+      expect(list.items[0].severity.code).toBe("CRITICO");
+      expect(list.items[2]).toMatchObject({ severity: { code: "ALTO" }, riskIndex: 50, probability: null });
+      const critical = (await call(coordinator, "GET", `/early-warning/alerts?${q}&severity=CRITICO`)).body;
+      expect(critical.total).toBe(2);
       const code = mine.students[1].studentCode;
       expect((await call(coordinator, "GET", `/early-warning/alerts?${q}&search=${code}`)).body.items[0].student.code).toBe(code);
       expect((await call(coordinator, "GET", `/early-warning/alerts?academicPeriodId=${theirs.period.id}`)).body.total).toBe(0);
@@ -386,7 +433,7 @@ describe.skipIf(!run)("integration: SATA", () => {
       await grade(c.s.id, c.e[0], 5);
       const { id } = (await alertOf(c.s.id))!;
       const a = `/early-warning/alerts/${id}`;
-      const note = { note: "Nota de resolución", reason: "Motivo de descarte", type: "OTHER", performedOn: "2026-01-01", notes: "Detalle suficiente" };
+      const note = { ...resolveBody(), ...intervention({ performedOn: "2026-01-01" }) };
       const matrix: [string, string, unknown, Record<string, number>][] = [
         ["GET", "/early-warning/alerts", undefined, { admin: 200, coordinator: 200, otherCoordinator: 200, teacher: 403, student: 403 }],
         ["GET", a, undefined, { admin: 200, coordinator: 200, otherCoordinator: 403, teacher: 403, student: 403 }],
@@ -404,6 +451,14 @@ describe.skipIf(!run)("integration: SATA", () => {
         ["POST", `/early-warning/periods/${c.period.id}/expire-alerts`, {}, { admin: 400, coordinator: 403, teacher: 403, student: 403 }],
         ["GET", "/early-warning/coordinators", undefined, { admin: 200, coordinator: 403, teacher: 403, student: 403 }],
         ["PUT", `/early-warning/coordinators/${coordinator.id}/careers`, { careerIds: [otherCareerId] }, { coordinator: 403, teacher: 403, student: 403 }],
+        ["GET", "/early-warning/config", undefined, { admin: 200, coordinator: 200, teacher: 403, student: 403 }],
+        ["PUT", "/early-warning/config", {}, { admin: 400, coordinator: 403, teacher: 403, student: 403 }],
+        ["POST", "/early-warning/config/simulate", {}, { admin: 400, coordinator: 403, teacher: 403, student: 403 }],
+        ["GET", "/early-warning/catalogs", undefined, { admin: 200, coordinator: 200, teacher: 403, student: 403 }],
+        ["POST", "/early-warning/catalogs/items", {}, { admin: 400, coordinator: 403, teacher: 403, student: 403 }],
+        ["GET", "/early-warning/reports/effectiveness", undefined, { admin: 200, coordinator: 200, teacher: 403, student: 403 }],
+        ["POST", "/early-warning/daily-job/run", {}, { coordinator: 403, teacher: 403, student: 403 }],
+        ["GET", `/attendance/groups/${c.group.id}`, undefined, { admin: 200, coordinator: 403, teacher: 200, otherTeacher: 403, student: 403 }],
         // A coordinator is not a teacher nor an administrator
         ["POST", "/grades", { studentId: c.s.id, evaluationId: c.e[0], score: 1 }, { coordinator: 403 }],
         ["PATCH", "/configuracion", {}, { coordinator: 403 }],
@@ -436,30 +491,24 @@ describe.skipIf(!run)("integration: SATA", () => {
       await grade(c.s.id, c.e[0], 5);
       const r = (await call(teacher, "GET", `/early-warning/groups/${c.group.id}/risk`)).body;
       expect(r).toMatchObject({ riskEnabled: true, minGradedWeightPct: 20 });
-      expect(r.students[0]).toMatchObject({ studentId: c.s.id, assessment: { level: "HIGH" } });
+      expect(r.students[0]).toMatchObject({ studentId: c.s.id, assessment: { severity: { code: "CRITICO" } } });
       expect(r.students[1].assessment).toBeNull();
       expect(r.students[0].assessment).not.toHaveProperty("features");
-      expect(r.students[0].assessment).not.toHaveProperty("method");
+      expect(r.students[0].assessment).not.toHaveProperty("modelContributions");
     });
   });
 
   describe("8.0", () => {
     const patch = (body: object) => call(admin, "PATCH", "/configuracion", body);
     it("validates the parameters against the stored ones and audits the change", async () => {
-      expect((await patch({ riskMediumThreshold: 0.6 })).status).toBe(400);
-      expect((await patch({ riskHighThreshold: 0.35 })).status).toBe(400);
-      expect((await patch({ riskHighThreshold: 1 })).status).toBe(400);
-      expect((await patch({ riskMinGradedWeightPct: 41 })).body.error).toBe("Con nota mínima 60 la evidencia no puede superar 40 %");
-      expect((await patch({ passingGrade: 85 })).status).toBe(400);
-      expect((await patch({ riskMinGradedWeightPct: 25, riskHighThreshold: 0.7 })).status).toBe(200);
+      // The risk parameters moved to P-06 (PUT /early-warning/config).
+      await prisma.systemSettings.update({ where: { id: originalSettings.id }, data: { riskMinGradedWeightPct: 30 } });
+      expect((await patch({ passingGrade: 85 })).body.error).toBe("Con nota mínima 85 la evidencia mínima de SATA (30 %) no puede superar 15 %");
+      expect((await patch({ passingGrade: 70 })).status).toBe(200);
       const log = await prisma.auditLog.findFirstOrThrow({ where: { entityType: "system_settings", performedBy: admin.id }, orderBy: { createdAt: "desc" } });
-      expect(log.oldValues).toEqual({ riskMinGradedWeightPct: 20, riskHighThreshold: 0.6 });
-      expect(log.newValues).toEqual({ riskMinGradedWeightPct: 25, riskHighThreshold: 0.7 });
-      // With SATA off its parameters do not block the passing grade…
-      expect((await patch({ riskEnabled: false })).status).toBe(200);
+      expect(log.newValues).toEqual({ passingGrade: 70 });
+      await prisma.systemSettings.update({ where: { id: originalSettings.id }, data: { riskEnabled: false } });
       expect((await patch({ passingGrade: 85 })).status).toBe(200);
-      // …but they are checked again when it is turned on.
-      expect((await patch({ riskEnabled: true })).status).toBe(400);
     });
 
     it("hides the risk parameters from students", async () => {
@@ -508,15 +557,15 @@ describe.skipIf(!run)("integration: SATA", () => {
         expect((await call(admin, "POST", `${url}/${first.id}/activate`)).body).toMatchObject({ isActive: true });
         const c = await course([50, 50]);
         await grade(c.s.id, c.e[0], 75);
-        const latest = () => prisma.riskAssessment.findFirstOrThrow({ where: { studentId: c.s.id, isLatest: true } });
-        expect(await latest()).toMatchObject({ method: "MODEL", modelId: first.id, level: "HIGH" });
+        const latest = () => latestOf(c.s.id);
+        expect(await latest()).toMatchObject({ method: "MODEL", modelId: first.id, severity: { code: "CRITICO" } });
         expect(Number((await latest()).probability)).toBeCloseTo(0.8808, 4);
 
         // A single active version
         expect((await call(admin, "POST", `${url}/${second.id}/activate`)).status).toBe(200);
         expect((await prisma.riskModel.findMany({ where: { isActive: true } })).map((m) => m.id)).toEqual([second.id]);
         await grade(c.s.id, c.e[0], 75);
-        expect(await latest()).toMatchObject({ modelId: second.id, level: "LOW" });
+        expect(await latest()).toMatchObject({ modelId: second.id, severity: { code: "BAJO" } });
         expect((await alertOf(c.s.id))!.status).toBe("RESOLVED");
 
         expect((await call(admin, "POST", `${url}/${second.id}/deactivate`)).body.isActive).toBe(false);
@@ -545,17 +594,208 @@ describe.skipIf(!run)("integration: SATA", () => {
     });
   });
 
+  describe("feedback changes (FB-1, FB-2, FB-3, follow-up)", () => {
+    // Config changes are global: every test that saves restores the defaults.
+    const draft = async () => {
+      const { config } = (await call(admin, "GET", "/early-warning/config")).body;
+      return config as { parameters: Record<string, unknown>; levels: Record<string, unknown>[]; criteria: Record<string, unknown>[] };
+    };
+    const restore = async () => {
+      const { defaults } = (await call(admin, "GET", "/early-warning/config")).body;
+      const r = await call(admin, "PUT", "/early-warning/config", {
+        parameters: { enabled: true, minGradedWeightPct: 20, maxCreditsReference: 30 },
+        levels: defaults.levels,
+        criteria: defaults.criteria,
+      });
+      expect(r.status).toBe(200);
+    };
+    const pastDay = (daysAgo: number) => new Date(Date.now() - daysAgo * 86_400_000).toISOString().slice(0, 10);
+
+    it("attendance: 5 absences force an Alto alert before any grade, and EXCUSED never counts", async () => {
+      const c = await course([50, 50], 2);
+      const [a, b] = c.students;
+      for (let d = 10; d >= 6; d--) {
+        const r = await call(teacher, "PUT", `/attendance/groups/${c.group.id}/sessions`, {
+          sessionDate: pastDay(d),
+          records: [{ studentId: a.id, status: "ABSENT" }, { studentId: b.id, status: "EXCUSED" }],
+        });
+        expect(r.status).toBe(200);
+      }
+      await assessment.drain();
+      const latest = await latestOf(a.id);
+      expect(latest).toMatchObject({ sufficientEvidence: false, forcedAlert: true, severity: { code: "ALTO" } });
+      expect(await alertOf(a.id)).toMatchObject({ status: "OPEN" });
+      expect(await alertOf(b.id)).toBeNull();
+      expect((await call(otherTeacher, "PUT", `/attendance/groups/${c.group.id}/sessions`, { sessionDate: pastDay(1), records: [{ studentId: a.id, status: "PRESENT" }] })).status).toBe(403);
+      expect((await call(teacher, "PUT", `/attendance/groups/${c.group.id}/sessions`, { sessionDate: "2099-01-01", records: [{ studentId: a.id, status: "PRESENT" }] })).status).toBe(400);
+    });
+
+    it("attendance CSV import is all or nothing", async () => {
+      const c = await course([100], 1);
+      const code = c.s.studentCode;
+      const bad = await call(teacher, "POST", `/attendance/groups/${c.group.id}/import`, { csv: `${code},${pastDay(3)},P\nNOPE,${pastDay(3)},A` });
+      expect(bad.status).toBe(400);
+      expect(await prisma.attendanceSession.count({ where: { groupId: c.group.id } })).toBe(0);
+      const ok = await call(teacher, "POST", `/attendance/groups/${c.group.id}/import`, { csv: `codigo,fecha,estado\n${code},${pastDay(3)},ausente\n${code},${pastDay(2)},tarde` });
+      expect(ok.status).toBe(200);
+      expect(await prisma.attendanceRecord.count({ where: { studentId: c.s.id } })).toBe(2);
+      // Bodies above express.json's default 100 kB are accepted (the DTO allows 2 MB).
+      const big = await call(teacher, "POST", `/attendance/groups/${c.group.id}/import`, { csv: `${code},${pastDay(4)},P` + "\n".repeat(300_000) });
+      expect(big.status).toBe(200);
+    });
+
+    it("escalates and de-escalates an active alert, and records it", async () => {
+      const c = await course([50, 50]);
+      await grade(c.s.id, c.e[0], 25); // AVG 25 → 30, REQ 95 → 20 = 50 → Alto
+      expect(await severityOf(c.s.id)).toBe("ALTO");
+      await grade(c.s.id, c.e[0], 5); // unreachable → Crítico
+      const alert = (await alertOf(c.s.id))!;
+      expect(await severityOf(c.s.id)).toBe("CRITICO");
+      expect(alert.escalatedAt).not.toBeNull();
+      await grade(c.s.id, c.e[0], 25);
+      expect(await severityOf(c.s.id)).toBe("ALTO");
+      const events = await prisma.riskAlertEvent.findMany({ where: { alertId: alert.id }, orderBy: { createdAt: "asc" } });
+      expect(events.map((e) => e.reasonCode)).toEqual(["INDEX_THRESHOLD", "SEVERITY_INCREASED", "SEVERITY_DECREASED"]);
+      const detail = (await call(coordinator, "GET", `/early-warning/alerts/${alert.id}`)).body;
+      expect(detail.explanation).toMatchObject({ method: "RULES", riskIndex: 50 });
+      expect(detail.timeline.length).toBeGreaterThanOrEqual(3);
+    });
+
+    it("commitments: history, COMMITMENTS_MET blocked while pending, cancelled on expiry", async () => {
+      const c = await course([50, 50]);
+      await grade(c.s.id, c.e[0], 5);
+      const { id } = (await alertOf(c.s.id))!;
+      const url = `/early-warning/alerts/${id}`;
+      // An agreed plan needs the next follow-up date.
+      expect((await call(coordinator, "POST", `${url}/interventions`, intervention({ outcomeId: item("INTERVENTION_OUTCOME", "PLAN_AGREED") }))).status).toBe(400);
+      const commitment = (code: string) => ({ typeId: item("COMMITMENT_TYPE", code), responsible: "STUDENT", dueOn: pastDay(-7) });
+      const r = await call(coordinator, "POST", `${url}/interventions`, intervention({
+        outcomeId: item("INTERVENTION_OUTCOME", "PLAN_AGREED"),
+        nextFollowUpOn: pastDay(-7),
+        causeIds: [item("CAUSE_CATEGORY", "ACADEMIC_DIFFICULTY")],
+        commitments: [commitment("ATTEND_TUTORING"), commitment("SUBMIT_PENDING_WORK")],
+      }));
+      expect(r.status).toBe(201);
+      expect(r.body.commitments).toHaveLength(2);
+      const [first, second] = r.body.commitments;
+      expect((await call(coordinator, "PATCH", `${url}/resolve`, resolveBody("COMMITMENTS_MET"))).status).toBe(409);
+      expect((await call(coordinator, "PATCH", `/early-warning/commitments/${first.id}`, { status: "MET" })).status).toBe(200);
+      expect((await call(coordinator, "PATCH", `/early-warning/commitments/${first.id}`, { status: "PENDING" })).status).toBe(400);
+      expect(await prisma.riskCommitmentUpdate.count({ where: { commitmentId: first.id } })).toBe(1);
+      // The teacher never sees interventions, causes or commitments.
+      const group = JSON.stringify((await call(teacher, "GET", `/early-warning/groups/${c.group.id}/risk`)).body);
+      expect(group).not.toMatch(/intervention|commitment|cause/i);
+      expect((await call(teacher, "GET", url)).status).toBe(403);
+
+      await grade(c.s.id, c.e[1], 10);
+      await call(admin, "PATCH", `/academic-periods/${c.period.id}/start-grading`);
+      await call(admin, "POST", `/academic-periods/${c.period.id}/close`, {});
+      expect((await prisma.riskCommitment.findUniqueOrThrow({ where: { id: second.id } })).status).toBe("CANCELLED");
+      expect((await prisma.riskCommitment.findUniqueOrThrow({ where: { id: first.id } })).status).toBe("MET");
+    });
+
+    it("catalogs: OTHER requires a note, items in use or of the system cannot be deleted", async () => {
+      const created = await call(admin, "POST", "/early-warning/catalogs/items", { catalog: "CAUSE_CATEGORY", code: `T_${next().toUpperCase()}`.slice(0, 30), label: "Causa de prueba" });
+      expect(created.status).toBe(201);
+      expect((await call(admin, "DELETE", `/early-warning/catalogs/items/${item("CAUSE_CATEGORY", "OTHER")}`)).status).toBe(409);
+      const c = await course([50, 50]);
+      await grade(c.s.id, c.e[0], 5);
+      const { id } = (await alertOf(c.s.id))!;
+      expect((await call(coordinator, "POST", `/early-warning/alerts/${id}/interventions`, intervention({ causeIds: [created.body.id] }))).status).toBe(201);
+      expect((await call(admin, "DELETE", `/early-warning/catalogs/items/${created.body.id}`)).status).toBe(409);
+      expect((await call(coordinator, "PATCH", `/early-warning/alerts/${id}/resolve`, resolveBody("OTHER"))).status).toBe(400);
+      expect((await call(coordinator, "PATCH", `/early-warning/alerts/${id}/resolve`, resolveBody("OTHER", "Explicación suficiente del cierre"))).status).toBe(200);
+      expect(await prisma.riskAlertEvent.findFirst({ where: { alertId: id, reasonCode: "MANUAL_RESOLVE" } })).toMatchObject({ note: "Explicación suficiente del cierre" });
+    });
+
+    it("config: validation, versions stamped on assessments, audit, dry run without writes", async () => {
+      try {
+        const base = await draft();
+        const bad = { ...base, levels: base.levels.map((l) => (l.code === "BAJO" ? { ...l, minIndex: 10 } : l)) };
+        expect((await call(admin, "PUT", "/early-warning/config", bad)).body.error).toContain("empezar en 0");
+        const noSystem = { ...base, criteria: base.criteria.filter((x) => x.code !== "REQ_UNREACHABLE") };
+        expect((await call(admin, "PUT", "/early-warning/config", noSystem)).status).toBe(400);
+
+        const c = await course([50, 50], 3);
+        await prisma.grade.createMany({ data: c.students.map((st, i) => ({ studentId: st.id, evaluationId: c.e[0], score: [5, 25, 45][i], gradedBy: teacher.id })) });
+        const rowsBefore = await prisma.riskAssessment.count();
+        // Moderado opens alerts too: the dry run says one more alert would open.
+        const draftConfig = { ...base, levels: base.levels.map((l) => (l.code === "MODERADO" ? { ...l, opensAlert: true, responseDays: 7 } : l)) };
+        const sim = await call(admin, "POST", "/early-warning/config/simulate", { academicPeriodId: c.period.id, config: draftConfig });
+        expect(sim.status).toBe(200);
+        expect(sim.body).toMatchObject({ enrollments: 3, wouldOpen: 3 });
+        expect(await prisma.riskAssessment.count()).toBe(rowsBefore);
+        expect(await prisma.riskAlert.count({ where: { academicPeriodId: c.period.id } })).toBe(0);
+
+        const saved = await call(admin, "PUT", "/early-warning/config", { ...draftConfig, reassessPeriodId: c.period.id });
+        expect(saved.status).toBe(200);
+        let job = saved.body.job;
+        while (job?.status === "RUNNING") job = (await call(admin, "GET", `/early-warning/reassess/${job.id}`)).body;
+        const row = await latestOf(c.students[2].id); // 45 → AVG_LT_50 only = 30
+        expect(row.configVersionId).toBe(saved.body.version.id);
+        expect(row.severity.code).toBe("MODERADO");
+        expect(await prisma.riskAlert.count({ where: { academicPeriodId: c.period.id } })).toBe(3);
+        expect(await prisma.auditLog.count({ where: { entityType: "risk_config", entityId: saved.body.version.id } })).toBe(1);
+        expect((await call(coordinator, "GET", `/early-warning/config/versions/${saved.body.version.id}`)).status).toBe(200);
+      } finally {
+        await restore();
+      }
+    });
+
+    it("a career override replaces the global criterion with the same code", async () => {
+      try {
+        const base = await draft();
+        const global = base.criteria.find((x) => x.code === "AVG_LT_60")!;
+        const { id: _id, ...copy } = global;
+        const r = await call(admin, "PUT", "/early-warning/config", { ...base, criteria: [...base.criteria, { ...copy, careerId: otherCareerId, points: 60 }] });
+        expect(r.status).toBe(200);
+        const [mine, theirs] = [await course([50, 50]), await course([50, 50], 1, { career: otherCareerId })];
+        await grade(mine.s.id, mine.e[0], 55);
+        await grade(theirs.s.id, theirs.e[0], 55);
+        expect(Number((await latestOf(mine.s.id)).riskIndex)).toBe(20);
+        expect(Number((await latestOf(theirs.s.id)).riskIndex)).toBe(60);
+      } finally {
+        await restore();
+      }
+    });
+
+    it("the daily job reassesses enrollments with work that became overdue", async () => {
+      const c = await course([20, 80]);
+      await grade(c.s.id, c.e[0], 90);
+      await prisma.evaluation.update({ where: { id: c.e[1] }, data: { dueDate: new Date(Date.now() - 86_400_000) } });
+      await prisma.systemSettings.update({ where: { id: originalSettings.id }, data: { riskLastDailyRunAt: new Date(Date.now() - 3 * 86_400_000) } });
+      const r = await call(admin, "POST", "/early-warning/daily-job/run", {});
+      expect(r.status).toBe(200);
+      await assessment.drain();
+      expect((await latestOf(c.s.id)).features).toMatchObject({ MISS: 1 });
+    });
+
+    it("effectiveness report and explanation endpoint", async () => {
+      const c = await course([50, 50]);
+      await grade(c.s.id, c.e[0], 5);
+      const latest = await latestOf(c.s.id);
+      const ex = await call(coordinator, "GET", `/early-warning/assessments/${latest.id}/explanation`);
+      expect(ex.status).toBe(200);
+      expect(ex.body.criteria.find((t: { code: string }) => t.code === "REQ_UNREACHABLE")).toMatchObject({ floorSeverity: "CRITICO", floorSeverityName: "Crítico" });
+      expect((await call(teacher, "GET", `/early-warning/assessments/${latest.id}/explanation`)).status).toBe(200);
+      expect((await call(otherTeacher, "GET", `/early-warning/assessments/${latest.id}/explanation`)).status).toBe(403);
+      const rep = await call(coordinator, "GET", `/early-warning/reports/effectiveness?academicPeriodId=${c.period.id}`);
+      expect(rep.status).toBe(200);
+    });
+  });
+
   it("database constraints back the invariants", async () => {
     const c = await course([50, 50]);
     await grade(c.s.id, c.e[0], 5);
     const row = await prisma.riskAssessment.findFirstOrThrow({ where: { studentId: c.s.id } });
     const { id: _id, ...copy } = row;
-    const again = { ...copy, features: {}, factors: [] };
+    const again = { ...copy, features: {}, factors: [], triggeredCriteria: [], modelContributions: undefined } as Prisma.RiskAssessmentUncheckedCreateInput;
     await expect(prisma.riskAssessment.create({ data: again })).rejects.toThrow();
     await expect(prisma.riskAssessment.create({ data: { ...again, isLatest: false, probability: 1.1 } })).rejects.toThrow();
     const alert = (await alertOf(c.s.id))!;
     const { id: _a, ...alertCopy } = alert;
     await expect(prisma.riskAlert.create({ data: alertCopy })).rejects.toThrow();
-    await expect(prisma.riskAlert.update({ where: { id: alert.id }, data: { resolutionNote: "corta" } })).rejects.toThrow();
+    await expect(prisma.riskAssessment.update({ where: { id: row.id }, data: { riskIndex: 101 } })).rejects.toThrow();
+    await expect(prisma.riskAssessment.update({ where: { id: row.id }, data: { method: "MODEL", probability: null } })).rejects.toThrow();
   });
 });

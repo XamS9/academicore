@@ -35,6 +35,7 @@ import { uploadsRouter } from "./modules/uploads/uploads.router";
 import { syllabusRouter } from "./modules/syllabus/syllabus.router";
 import { admissionDocumentsRouter } from "./modules/admission-documents/admission-documents.router";
 import { earlyWarningRouter } from "./modules/early-warning/early-warning.router";
+import { attendanceRouter } from "./modules/attendance/attendance.router";
 
 const app = express();
 
@@ -47,6 +48,9 @@ app.use(
   }),
 );
 app.use(cors());
+// The attendance CSV import sends up to 2 MB of text (attendance.dto.ts); everything
+// else keeps the default 100 kB limit.
+app.use("/api/attendance/groups/:groupId/import", express.json({ limit: "3mb" }));
 app.use(express.json());
 
 // Serve locally uploaded files (only active when STORAGE_PROVIDER=local or unset)
@@ -90,6 +94,7 @@ api.use("/uploads", uploadsRouter);
 api.use("/syllabus", syllabusRouter);
 api.use("/admission-documents", admissionDocumentsRouter);
 api.use("/early-warning", earlyWarningRouter);
+api.use("/attendance", attendanceRouter);
 
 app.use("/api", api);
 

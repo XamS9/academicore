@@ -1,4 +1,4 @@
-import type { PriorRecord } from "../assessment/types";
+import type { AttendanceStatus, PriorRecord } from "../assessment/types";
 import type { ClosedEnrollment } from "../model/training-dataset";
 import { CAREER_PLANS, type PlanSubject } from "./career-plans";
 
@@ -27,6 +27,8 @@ export interface SynEvaluation { id: string; groupId: string; name: string; kind
 export interface SynEnrollment { studentId: string; periodId: string; groupId: string; subjectCode: string; status: "ENROLLED" | "DROPPED" | "COMPLETED" | "FAILED"; droppedAt: Date | null }
 export interface SynGrade { studentId: string; evaluationId: string; score: number; gradedAt: Date }
 export interface SynSubmission { studentId: string; evaluationId: string; submittedAt: Date }
+/** One session of a group with one student's status. */
+export interface SynAttendance { studentId: string; groupId: string; date: Date; status: AttendanceStatus }
 export interface SynRecord { studentId: string; groupId: string; periodId: string; subjectCode: string; finalGrade: number; passed: boolean; attempt: number }
 
 export interface Cohort {
@@ -38,6 +40,7 @@ export interface Cohort {
   grades: SynGrade[];
   submissions: SynSubmission[];
   records: SynRecord[];
+  attendance: SynAttendance[];
 }
 
 const DAY = 86_400_000;
@@ -45,6 +48,8 @@ const PASSING = 60;
 const GROUP_SIZE = 30;
 const TERM_DAYS = 112;
 const TERM_SPACING_DAYS = 182;
+/** Two sessions a week (Monday and Thursday of each week of the term). */
+const SESSION_OFFSETS = Array.from({ length: Math.floor(TERM_DAYS / 7) }, (_, w) => [w * 7, w * 7 + 3]).flat();
 
 const FIRST_NAMES = ["Ana", "Luis", "María", "José", "Carmen", "Pedro", "Laura", "Juan", "Rosa", "Miguel", "Elena", "Rafael", "Julia", "Carlos", "Sofía", "Diego"];
 const LAST_NAMES = ["Martínez", "Rodríguez", "Pérez", "García", "Santos", "Reyes", "Cruz", "Díaz", "Núñez", "Polanco", "Vargas", "Castillo", "Mejía", "Rosario", "Peña", "Batista"];
@@ -105,9 +110,11 @@ export function generateCohort(options: CohortOptions = {}): Cohort {
   const { seed = 20261201, students: studentCount = 600, closedPeriods = 6, openProgress = null } = options;
   const now = options.now ?? new Date("2026-12-01T12:00:00Z");
   const rnd = createRandom(seed);
+  // Attendance uses its own stream, so adding it did not change the grades of a seed.
+  const rndAttendance = createRandom(seed ^ 0x5a7a);
   const cohort: Cohort = {
     students: [], periods: [], groups: [], evaluations: [],
-    enrollments: [], grades: [], submissions: [], records: [],
+    enrollments: [], grades: [], submissions: [], records: [], attendance: [],
   };
 
   const totalPeriods = closedPeriods + (openProgress === null ? 0 : 1);
@@ -213,6 +220,7 @@ export function generateCohort(options: CohortOptions = {}): Cohort {
           6 * subject.difficulty + 0.25 * preparation - 0.5 * Math.max(0, credits - 18);
 
         let engaged = true;
+        let disengagedAt: Date | null = null;
         let droppedAt: Date | null = null;
         let points = 0;
         let weight = 0;
@@ -224,7 +232,10 @@ export function generateCohort(options: CohortOptions = {}): Cohort {
           if (droppedAt) return;
           const average = weight > 0 ? points / weight : level;
           const quitRisk = 0.015 + (average < 55 ? 0.09 : 0) + (l.effort < -1 ? 0.04 : 0);
-          if (i > 0 && engaged && rnd.next() < quitRisk) engaged = false;
+          if (i > 0 && engaged && rnd.next() < quitRisk) {
+            engaged = false;
+            disengagedAt = evaluations[i - 1].dueDate;
+          }
           if (i > 0 && i < 3 && average < 45 && rnd.next() < 0.12) {
             droppedAt = new Date(evaluations[i - 1].dueDate.getTime() + 12 * DAY);
             if (droppedAt > now) droppedAt = null;
@@ -251,6 +262,21 @@ export function generateCohort(options: CohortOptions = {}): Cohort {
 
         cohort.grades.push(...own.grades);
         cohort.submissions.push(...own.submissions);
+
+        // Absences follow effort and disengagement, never the indicators.
+        // Assigned inside the forEach above; TypeScript cannot see it.
+        const dropped = droppedAt as Date | null;
+        const disengaged = disengagedAt as Date | null;
+        const baseAbsence = clamp(0.04 + 0.04 * Math.max(0, -l.effort) + (credits > 20 ? 0.02 : 0), 0, 0.3);
+        for (const offset of SESSION_OFFSETS) {
+          const date = utcDay(period.start.getTime() + offset * DAY);
+          if (date > now || (dropped && date > dropped)) break;
+          const pAbsent = disengaged && date > disengaged ? 0.35 : baseAbsence;
+          const u = rndAttendance.next();
+          const status: AttendanceStatus =
+            u < pAbsent ? "ABSENT" : u < pAbsent + 0.05 ? "LATE" : u < pAbsent + 0.07 ? "EXCUSED" : "PRESENT";
+          cohort.attendance.push({ studentId, groupId: group.id, date, status });
+        }
 
         let status: SynEnrollment["status"] = droppedAt ? "DROPPED" : "ENROLLED";
         if (period.status === "CLOSED" && !droppedAt) {
@@ -299,6 +325,7 @@ export function toClosedEnrollments(cohort: Cohort): ClosedEnrollment[] {
   const submissions = groupBy(cohort.submissions, (s) => `${s.studentId}:${groupOfEvaluation.get(s.evaluationId)}`);
   const records = groupBy(cohort.records, (r) => r.studentId);
   const loads = groupBy(cohort.enrollments, (e) => `${e.studentId}:${e.periodId}`);
+  const attendance = groupBy(cohort.attendance, (a) => `${a.studentId}:${a.groupId}`);
 
   return cohort.records.map((r) => {
     const start = periods.get(r.periodId)!.start;
@@ -322,6 +349,7 @@ export function toClosedEnrollments(cohort: Cohort): ClosedEnrollment[] {
       evaluations: evaluations.get(r.groupId)!,
       grades: grades.get(key) ?? [],
       submissions: submissions.get(key) ?? [],
+      attendance: (attendance.get(key) ?? []).map((a) => ({ date: a.date, status: a.status })),
       priorRecords: prior,
       prerequisiteIds: CREDITS.get(r.subjectCode)!.prerequisites,
       load: loads.get(`${r.studentId}:${r.periodId}`)!.map((e) => ({

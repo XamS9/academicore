@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { estimateProbability, sigmoid } from "../assessment/probability";
-import { INDICATOR_CODES, type FeatureVector, type RiskConfig } from "../assessment/types";
+import { INDICATOR_CODES, type FeatureVector } from "../assessment/types";
+import { defaultRiskConfig } from "../config/defaults";
 import { trainLogisticRegression } from "../model/logistic-regression";
 import {
   activationGate,
@@ -16,7 +17,7 @@ import { buildTrainingRows, gradesForCut, snapshotAt, type TrainingRow } from ".
 import { CAREER_PLANS, ISC_PLAN } from "../synthetic/career-plans";
 import { generateCohort, toClosedEnrollments } from "../synthetic/cohort-generator";
 
-const config: RiskConfig = { passingGrade: 60, minGradedWeightPct: 20, mediumThreshold: 0.35, highThreshold: 0.6, maxCreditsReference: 30 };
+const config = defaultRiskConfig(60);
 
 describe("metrics", () => {
   const p = (score: number, failed: boolean) => ({ score, failed });
@@ -51,10 +52,10 @@ describe("logistic regression", () => {
     });
     const m = await trainLogisticRegression(rows);
     expect(m.converged).toBe(true);
-    expect(m.coefficients.REQ / m.featureSpec.REQ.std).toBeCloseTo(0.04, 1);
-    expect(m.coefficients.ATT / m.featureSpec.ATT.std).toBeGreaterThan(0.35);
+    expect(m.coefficients.REQ! / m.featureSpec.REQ!.std).toBeCloseTo(0.04, 1);
+    expect(m.coefficients.ATT! / m.featureSpec.ATT!.std).toBeGreaterThan(0.35);
     expect(m.coefficients.GW).toBe(0); // constant feature
-    const predicted = rows.reduce((s, r) => s + estimateProbability(r.features, { id: "x", ...m }).p, 0) / rows.length;
+    const predicted = rows.reduce((s, r) => s + estimateProbability(r.features, { id: "x", ...m }).p!, 0) / rows.length;
     expect(predicted).toBeCloseTo(rows.filter((r) => r.failed).length / rows.length, 2);
   });
 });
@@ -102,12 +103,19 @@ describe("synthetic cohort", () => {
     }
   });
 
+  it("generates attendance only up to the end of each enrollment", () => {
+    expect(cohort.attendance.length).toBeGreaterThan(0);
+    const withAbsences = enrollments.filter((e) => (e.attendance ?? []).some((a) => a.status === "ABSENT"));
+    expect(withAbsences.length).toBeGreaterThan(0);
+  });
+
   it("replays only what was known at the cut", () => {
     const e = enrollments.find((x) => x.priorRecords.length > 0)!;
     const count = gradesForCut(e, 50);
     const s = snapshotAt(e, count, config);
     expect(s.partial.grades).toHaveLength(count);
     expect(s.partial.grades.every((g) => g.gradedAt <= s.partial.asOf)).toBe(true);
+    expect(s.partial.attendance.every((a) => a.date <= s.partial.asOf)).toBe(true);
     const period = cohort.periods.find((p) => p.id === e.periodId)!;
     expect(e.priorRecords.every((r) => r.periodStart < period.start)).toBe(true);
   });
@@ -119,7 +127,8 @@ describe("synthetic cohort", () => {
     const model = { id: "t", ...(await trainLogisticRegression(rows, { maxIterations: 800 })) };
     const m = await evaluateModel(enrollments.filter((e) => e.periodId === last), config, model);
     expect(m.cuts[50].auc.model!).toBeGreaterThan(m.cuts[50].auc.average!);
-    expect(m.cuts[50].brier.model!).toBeLessThan(m.cuts[50].brier.rules!);
+    // RULES is now an index, not a probability: only its ranking is compared.
+    expect(m.cuts[50].auc.model!).toBeGreaterThan(m.cuts[50].auc.rules! - 0.02);
     expect(m.careers.map((c) => c.career)).toEqual(["ISC", "LAE"]);
   });
 });
